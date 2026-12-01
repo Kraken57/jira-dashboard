@@ -13,10 +13,10 @@ type Metric = {
 
 export const powerPointMetrics = {
   points: { title: "Delivered Story Points — Average per Contributor", unit: "SP per contributor", chart: "bar",
-    formula: "Total attributed SP ÷ contributors with positive attributed SP. Credit follows each contributor’s share of subtask estimates on completed stories.",
-    review: "Consider how many contributors earned attributed points." },
+    formula: "Total attributed story points ÷ contributors with attributed points.",
+    review: "Each person’s points come from their share of the story’s original estimates." },
   efficiency: { title: "Efficiency per Story Point", unit: "Hours per SP", chart: "line", target: 8,
-    formula: "Calculate attributed SP ÷ logged hours for each contributor. Take the mean of the positive rates, then invert it to get hours per SP.",
+    formula: "For each contributor, divide attributed story points by logged hours. Average those rates, then invert the result to get hours per story point.",
     review: "Dashboard benchmark: 8 hours per SP or less." },
   sayDo: { title: "Say/Do Ratio — Sprint Commitment vs. Delivery", unit: "Delivered commitment", chart: "line", percent: true,
     formula: "Delivered SP ÷ committed SP × 100. Open sprints and zero commitments are N/A.",
@@ -24,12 +24,12 @@ export const powerPointMetrics = {
   velocity: { title: "Team Velocity", unit: "Delivered SP", chart: "bar",
     formula: "Sum of story points credited to the sprint of completion across all pods.",
     review: "Compare with Say/Do to put delivery volume in context." },
-  density: { title: "Bug-to-Story Ratio / Defect Density", unit: "Bugs per 100 delivered SP", chart: "line",
-    formula: "Distinct QA bugs in the sprint ÷ delivered SP × 100. This uses the Quality tab’s defect density units.",
-    review: "A small delivery total can make the ratio jump." },
-  coverage: { title: "Test Coverage", unit: "Completed stories with a linked test", chart: "line", percent: true,
-    formula: "Completed stories with a Zephyr test case linked through Traceability ÷ completed stories × 100.",
-    review: "Check Zephyr access and story links if coverage is unavailable." },
+  density: { title: "Bug-to-Story Ratio", unit: "Bugs per story", chart: "line",
+    formula: "Distinct QA bugs detected in the sprint ÷ stories in the sprint.",
+    review: "A higher value means more bugs relative to the number of stories." },
+  coverage: { title: "Test Cases: Total and Completed", unit: "Test cases", chart: "bar",
+    formula: "Compare sprint-linked test cases with cases whose latest execution is complete (Passed, Failed, or Blocked).",
+    review: "Cases without a readable sprint link are excluded. Incomplete Zephyr data is shown as N/A." },
   uat: { title: "Defects Detected in User Acceptance Testing", unit: "UAT defects", chart: "bar",
     formula: "Count distinct bugs returned by the configured UAT Jira query, grouped by Jira sprint membership.",
     review: "A bug can appear in multiple sprints if linked to each in Jira." },
@@ -53,21 +53,21 @@ function sprintMetrics(
   closed: boolean,
   qa: IssueRow[] | undefined,
   uat: IssueRow[] | undefined,
-  coveredStories: Set<string> | undefined,
-): Record<PowerPointMetricKey, number | null> {
+  testCaseCounts: { total: number; completed: number } | null,
+): Record<PowerPointMetricKey, number | null> & { coverageTotal: number | null } {
   const people = (data.diagnosis.individualContribution?.people ?? []).filter((person) => person.name !== "Unassigned");
   const pointsPerHour = positiveMean(people.map((person) => person.efficiency));
   const delivered = data.velocity.totalFinished;
   const committed = data.delivery.committed[0] ?? 0;
-  const stories = data.issueList.filter((issue) => /^story$/i.test(issue.workType) && issue.completedInScope);
+  const stories = data.issueList.filter((issue) => /^story$/i.test(issue.workType));
   return {
     points: positiveMean(people.map((person) => person.attributedStoryPoints)),
     efficiency: pointsPerHour === null ? null : 1 / pointsPerHour,
     sayDo: closed && committed > 0 ? delivered / committed : null,
     velocity: delivered,
-    density: qa && delivered > 0 ? qa.length / delivered * 100 : null,
-    coverage: coveredStories && stories.length
-      ? stories.filter((story) => coveredStories.has(story.key)).length / stories.length : null,
+    density: qa && stories.length > 0 ? qa.length / stories.length : null,
+    coverage: testCaseCounts?.completed ?? null,
+    coverageTotal: testCaseCounts?.total ?? null,
     uat: uat?.length ?? null,
     rejection: qa?.length ? qa.filter((bug) => /^rejected$/i.test(bug.status.trim())).length / qa.length : null,
   };
@@ -106,10 +106,8 @@ export function buildPowerPointReport(feed: RawFeedPayload) {
   const qa = groupBugs(feed.qaDefects);
   const uat = groupBugs(feed.qaUatDefects);
   const zephyr = feed.zephyr;
-  const storyKeys = new Set(items.filter((item) => /^story$/i.test(item.workType)).map((item) => item.key));
-  const links = zephyr?.cases?.flatMap((test) => test.linkedIssueKeys.filter((key) => storyKeys.has(key))) ?? [];
-  const coveredStories = zephyr?.available && !zephyr.message?.toLowerCase().includes("partial") && links.length
-    ? new Set(links) : undefined;
+  const zephyrComplete = Boolean(zephyr?.available && !zephyr.message?.toLowerCase().includes("partial"));
+  const issuesByKey = new Map(items.map((item) => [item.key, item]));
 
   return {
     quarter,
@@ -122,7 +120,22 @@ export function buildPowerPointReport(feed: RawFeedPayload) {
         sprintLifecycle(meta[sprint.id]) === "closed",
         qa && [...(qa.get(sprint.id)?.values() ?? [])],
         uat && [...(uat.get(sprint.id)?.values() ?? [])],
-        coveredStories,
+        zephyrComplete ? (() => {
+          const cases = (zephyr?.cases ?? []).filter((testCase) => {
+            const sprintNames = new Set(testCase.sprints);
+            for (const key of testCase.linkedIssueKeys) {
+              for (const name of issuesByKey.get(key)?.sprints ?? []) sprintNames.add(name);
+            }
+            return [...sprintNames].some((name) => (aliases.get(name) ?? name) === sprint.id);
+          });
+          return {
+            total: cases.length,
+            completed: cases.filter((testCase) => {
+              const status = testCase.latestExecution?.statusCategory;
+              return testCase.executionCount > 0 && status !== "pending" && status !== "in-progress";
+            }).length,
+          };
+        })() : null,
       ),
     })),
   };
