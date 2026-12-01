@@ -40,22 +40,22 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
       });
     }
 
-    const labels = report.sprints.map((sprint) => sprint.label);
+    const isPodEfficiency = key === "efficiency";
+    const podEfficiency = report.podEfficiency ?? [];
+    const labels = isPodEfficiency ? podEfficiency.map((pod) => pod.pod) : report.sprints.map((sprint) => sprint.label);
     const values = new Array<number>(labels.length);
-    report.sprints.forEach((sprint, i) => {
-      const value = sprint.metrics[key];
-      if (value !== null) values[i] = value;
-    });
-    const hasValues = key === "density"
-      ? report.sprints.some((sprint) => sprint.metrics.densityStories !== null)
-      : values.some(Number.isFinite);
+    if (isPodEfficiency) {
+      podEfficiency.forEach((pod, i) => { if (pod.hoursPerStoryPoint !== null) values[i] = pod.hoursPerStoryPoint; });
+    } else {
+      report.sprints.forEach((sprint, i) => {
+        const value = sprint.metrics[key];
+        if (value !== null) values[i] = value;
+      });
+    }
+    const hasValues = values.some(Number.isFinite);
     if (hasValues) {
-      const series: { name: string; labels: string[]; values: number[] }[] = key === "density"
-        ? [
-            { name: "Total stories", labels, values: report.sprints.map((sprint) => sprint.metrics.densityStories ?? 0) },
-            { name: "Distinct QA bugs", labels, values: report.sprints.map((sprint) => sprint.metrics.densityBugs ?? 0) },
-          ]
-        : key === "coverage"
+      const pointsSlide = key === "points";
+      const series: { name: string; labels: string[]; values: number[] }[] = key === "coverage"
           ? [
             { name: "Total test cases", labels, values: report.sprints.map((sprint) => sprint.metrics.coverageTotal ?? 0) },
             { name: "Completed latest runs", labels, values },
@@ -66,8 +66,8 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
         series.push({ name: "8-hour benchmark", labels, values: labels.map(() => target) });
       }
       slide.addChart(metric.chart === "bar" ? deck.ChartType.bar : deck.ChartType.line, series, {
-        x: 0.52, y: 1.65, w: 8.2, h: 4.63,
-        chartColors: key === "density" ? ["7AA5C2", "C05A4A"]
+        x: 0.52, y: 1.65, w: 8.2, h: pointsSlide ? 3.05 : 4.63,
+        chartColors: key === "density" ? ["C05A4A"]
           : key === "coverage" ? ["7AA5C2", "146C94"]
           : metric.target === undefined ? ["146C94"] : ["146C94", "A05826"],
         barDir: "col", barGrouping: "clustered",
@@ -75,10 +75,28 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
         catAxisLabelFontSize: 11, valAxisLabelFontSize: 11, valAxisMinVal: 0,
         valGridLine: { color: "DBE5EF", size: 1 },
         valAxisLabelFormatCode: metric.percent ? "0%" : "#,##0.##",
-        showCatAxisTitle: true, catAxisTitle: "Sprint", catAxisTitleFontSize: 11,
+        showCatAxisTitle: true, catAxisTitle: isPodEfficiency ? "Pod" : "Sprint", catAxisTitleFontSize: 11,
         showValAxisTitle: true, valAxisTitle: metric.unit, valAxisTitleFontSize: 11,
-        showLegend: metric.target !== undefined || key === "coverage" || key === "density", legendPos: "b", legendFontSize: 10, displayBlanksAs: "gap",
+        showLegend: metric.target !== undefined || key === "coverage", legendPos: "b", legendFontSize: 10, displayBlanksAs: "gap",
       });
+      if (pointsSlide) {
+        const tableTop = 4.9;
+        const rowHeight = Math.min(0.24, 1.72 / Math.max(report.sprints.length, 1));
+        const headerHeight = 0.24;
+        slide.addText("Sprint", { ...regular, x: 0.62, y: tableTop, w: 2.2, h: headerHeight, fontSize: 10, bold: true });
+        slide.addText("Total attributed SP", { ...regular, x: 3.0, y: tableTop, w: 2.1, h: headerHeight, fontSize: 10, bold: true, align: "right" });
+        slide.addText("Contributors", { ...regular, x: 5.28, y: tableTop, w: 1.25, h: headerHeight, fontSize: 10, bold: true, align: "right" });
+        slide.addText("Average SP / contributor", { ...regular, x: 6.52, y: tableTop, w: 2.05, h: headerHeight, fontSize: 10, bold: true, align: "right", fit: "shrink" });
+        report.sprints.forEach((sprint, row) => {
+          const y = tableTop + headerHeight + row * rowHeight;
+          const shaded = row % 2 === 1;
+          if (shaded) slide.addShape(deck.ShapeType.rect, { x: 0.58, y: y - 0.01, w: 8.03, h: rowHeight, fill: { color: "F1F5F9" }, line: { color: "F1F5F9" } });
+          slide.addText(sprint.label, { ...regular, x: 0.62, y, w: 2.2, h: rowHeight, fontSize: 9 });
+          slide.addText(sprint.metrics.pointsTotal === null ? "N/A" : sprint.metrics.pointsTotal.toFixed(1), { ...regular, x: 3.0, y, w: 2.1, h: rowHeight, fontSize: 9, align: "right" });
+          slide.addText(sprint.metrics.pointsContributorCount === null ? "N/A" : String(sprint.metrics.pointsContributorCount), { ...regular, x: 5.28, y, w: 1.25, h: rowHeight, fontSize: 9, align: "right" });
+          slide.addText(sprint.metrics.points === null ? "N/A" : sprint.metrics.points.toFixed(1), { ...regular, x: 6.52, y, w: 2.05, h: rowHeight, fontSize: 9, align: "right" });
+        });
+      }
     } else {
       slide.addText(report.sprints.length ? "N/A — No reportable values for this KPI." : "N/A — No PI3 sprints in the Jira snapshot.", {
         ...regular, x: 0.63, y: 1.65, w: 8.02, h: 4.6, align: "center", fontSize: 19,
@@ -86,9 +104,11 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
       });
     }
 
-    const missing = report.sprints.filter((sprint) => sprint.metrics[key] === null);
-    if (hasValues && missing.length) {
-      slide.addText(`N/A: ${missing.map((sprint) => sprint.label).join(", ")}`, {
+    const missingLabels = isPodEfficiency
+      ? podEfficiency.filter((pod) => pod.hoursPerStoryPoint === null).map((pod) => pod.pod)
+      : report.sprints.filter((sprint) => sprint.metrics[key] === null).map((sprint) => sprint.label);
+    if (hasValues && missingLabels.length && key !== "points") {
+      slide.addText(`N/A: ${missingLabels.join(", ")}`, {
         ...regular, x: 0.7, y: 6.35, w: 8, h: 0.34, fontSize: 11, color: muted, fit: "shrink",
       });
     }
@@ -98,11 +118,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
     slide.addText(`${index + 1} / ${metrics.length}`, {
       ...regular, x: 11.7, y: 7.03, w: 1.08, h: 0.22, align: "right", fontSize: 10, color: muted,
     });
-    const format = new Intl.NumberFormat("en", { style: metric.percent ? "percent" : "decimal", maximumFractionDigits: 2 });
-    slide.addNotes(report.sprints.map((sprint) => {
-      const value = sprint.metrics[key];
-      return `${sprint.label} · ${sprint.dates ?? "Dates not set"} · ${value === null ? "N/A" : format.format(value)}`;
-    }).join("\n"));
+    slide.addNotes(`Calculation: ${metric.formula}`);
   });
 
   await deck.writeFile({

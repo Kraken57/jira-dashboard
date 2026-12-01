@@ -15,19 +15,19 @@ export const powerPointMetrics = {
   points: { title: "Delivered Story Points — Average per Contributor", unit: "SP per contributor", chart: "bar",
     formula: "Total attributed story points ÷ contributors with attributed points.",
     review: "Each person’s points come from their share of the story’s original estimates." },
-  efficiency: { title: "Efficiency per Story Point", unit: "Hours per SP", chart: "line", target: 8,
-    formula: "For each contributor, divide attributed story points by logged hours. Average those rates, then invert the result to get hours per story point.",
-    review: "Dashboard benchmark: 8 hours per SP or less." },
+  efficiency: { title: "Average Hours Spent per Story Point", unit: "Hours per story point", chart: "bar",
+    formula: "For each contributor in a pod, divide attributed story points by logged hours. Average positive rates, then invert the result to get hours per story point.",
+    review: "Pods with no positive attributed points and logged effort show N/A." },
   sayDo: { title: "Say/Do Ratio — Sprint Commitment vs. Delivery", unit: "Delivered commitment", chart: "line", percent: true,
     formula: "Delivered SP ÷ committed SP × 100. Open sprints and zero commitments are N/A.",
     review: "Check whether sprint commitment changed when comparing results." },
   velocity: { title: "Team Velocity", unit: "Delivered SP", chart: "bar",
     formula: "Sum of story points credited to the sprint of completion across all pods.",
     review: "Compare with Say/Do to put delivery volume in context." },
-  density: { title: "Bug-to-Story Ratio", unit: "Stories and bugs", chart: "bar",
-    formula: "The columns show total stories and distinct QA bugs in each sprint. Bug-to-story ratio = bugs ÷ stories.",
+  density: { title: "Bug-to-Story Ratio", unit: "Bugs per 100 stories", chart: "bar",
+    formula: "Distinct QA bugs ÷ stories in the sprint × 100. This expresses the bug count on a common base of 100 stories.",
     review: "A higher value means more bugs relative to the number of stories." },
-  coverage: { title: "Test Cases: Total and Completed", unit: "Test cases", chart: "bar",
+  coverage: { title: "Test Coverage", unit: "Test cases", chart: "bar",
     formula: "Compare sprint-linked test cases with cases whose latest execution is complete (Passed, Failed, or Blocked).",
     review: "Cases without a readable sprint link are excluded. Incomplete Zephyr data is shown as N/A." },
   uat: { title: "Defects Detected in User Acceptance Testing", unit: "UAT defects", chart: "bar",
@@ -54,18 +54,22 @@ function sprintMetrics(
   qa: IssueRow[] | undefined,
   uat: IssueRow[] | undefined,
   testCaseCounts: { total: number; completed: number } | null,
-): Record<PowerPointMetricKey, number | null> & { coverageTotal: number | null; densityStories: number | null; densityBugs: number | null } {
+): Record<PowerPointMetricKey, number | null> & { coverageTotal: number | null; densityStories: number | null; densityBugs: number | null; pointsTotal: number | null; pointsContributorCount: number | null } {
   const people = (data.diagnosis.individualContribution?.people ?? []).filter((person) => person.name !== "Unassigned");
   const pointsPerHour = positiveMean(people.map((person) => person.efficiency));
   const delivered = data.velocity.totalFinished;
   const committed = data.delivery.committed[0] ?? 0;
   const stories = data.issueList.filter((issue) => /^story$/i.test(issue.workType));
+  const contributingPeople = people.filter((person) => person.attributedStoryPoints > 0);
+  const totalAttributedPoints = contributingPeople.reduce((sum, person) => sum + person.attributedStoryPoints, 0);
   return {
-    points: positiveMean(people.map((person) => person.attributedStoryPoints)),
+    points: contributingPeople.length ? totalAttributedPoints / contributingPeople.length : null,
+    pointsTotal: totalAttributedPoints,
+    pointsContributorCount: contributingPeople.length,
     efficiency: pointsPerHour === null ? null : 1 / pointsPerHour,
     sayDo: closed && committed > 0 ? delivered / committed : null,
     velocity: delivered,
-    density: qa && stories.length > 0 ? qa.length / stories.length : null,
+    density: qa && stories.length > 0 ? qa.length / stories.length * 100 : null,
     densityStories: qa ? stories.length : null,
     densityBugs: qa ? qa.length : null,
     coverage: testCaseCounts?.completed ?? null,
@@ -82,7 +86,7 @@ export function buildPowerPointReport(feed: RawFeedPayload) {
   const { aliases, meta, items: grouped } = commonizeSprints(items, feed.sprintMeta, allScope);
   const quarter = grouped.flatMap((item) => item.sprints.map((sprint) => sprint.split("::")[2]))
     .filter((id) => /^CY\d{2} PI\.3$/.test(id)).sort().at(-1);
-  if (!quarter) return { quarter: "PI3", pods: [], sprints: [] };
+  if (!quarter) return { quarter: "PI3", pods: [], podEfficiency: [], sprints: [] };
 
   const filters = { ...allScope, quarterId: quarter };
   const scope = computeDashboardData(feed.items, filters, feed.sprintMeta, feed.config);
@@ -90,6 +94,13 @@ export function buildPowerPointReport(feed: RawFeedPayload) {
   const sprintIds = new Set(sprints.map((sprint) => sprint.id));
   const pods = [...new Set(grouped.filter((item) => item.sprints.some((id) => sprintIds.has(id)))
     .map((item) => item.podKey).filter(Boolean))].sort();
+  const podEfficiency = pods.map((pod) => {
+    const podData = computeDashboardData(feed.items, { ...filters, podId: pod }, feed.sprintMeta, feed.config);
+    const people = (podData.diagnosis.individualContribution?.people ?? [])
+      .filter((person) => person.name !== "Unassigned");
+    const pointsPerHour = positiveMean(people.map((person) => person.efficiency));
+    return { pod, hoursPerStoryPoint: pointsPerHour === null ? null : 1 / pointsPerHour };
+  });
 
   const groupBugs = (rows?: IssueRow[]) => {
     if (!rows) return undefined;
@@ -116,6 +127,7 @@ export function buildPowerPointReport(feed: RawFeedPayload) {
   return {
     quarter,
     pods,
+    podEfficiency,
     sprints: sprints.map((sprint) => ({
       label: sprint.id.split("::")[0],
       dates: sprint.sub,
