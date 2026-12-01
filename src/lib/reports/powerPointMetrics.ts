@@ -33,9 +33,9 @@ export const powerPointMetrics = {
   uat: { title: "Defects Detected in User Acceptance Testing", unit: "UAT defects", chart: "bar",
     formula: "Count distinct bugs returned by the configured UAT Jira query, grouped by Jira sprint membership.",
     review: "A bug can appear in multiple sprints if linked to each in Jira." },
-  rejection: { title: "Defect Rejection Rate", unit: "QA bugs in Rejected status", chart: "line", percent: true,
-    formula: "Distinct QA bugs with current status Rejected ÷ all distinct QA bugs in the sprint × 100.",
-    review: "Review rejection reasons with QA. Results reflect current Jira statuses." },
+  rejection: { title: "Defect Rejection Rate", unit: "Canceled QA defects", chart: "line", percent: true,
+    formula: "Distinct QA defects with status Canceled or Cancelled ÷ all distinct QA defects in the sprint × 100.",
+    review: "This uses the Jira status values your team applies when development cancels a defect." },
 } satisfies Record<string, Metric>;
 
 export type PowerPointMetricKey = keyof typeof powerPointMetrics;
@@ -71,7 +71,9 @@ function sprintMetrics(
     coverage: testCaseCounts?.completed ?? null,
     coverageTotal: testCaseCounts?.total ?? null,
     uat: uat?.length ?? null,
-    rejection: qa?.length ? qa.filter((bug) => /^rejected$/i.test(bug.status.trim())).length / qa.length : null,
+    rejection: qa?.length
+      ? qa.filter((bug) => /^cancell?ed$/i.test(bug.status.trim())).length / qa.length
+      : null,
   };
 }
 
