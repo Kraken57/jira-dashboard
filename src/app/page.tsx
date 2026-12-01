@@ -436,6 +436,7 @@ export default function DashboardPage() {
           <DownloadReportButton
             feed={feed}
             disabled={isLoading}
+            zephyrLoading={zephyrLoading}
           />
         </div>
 
