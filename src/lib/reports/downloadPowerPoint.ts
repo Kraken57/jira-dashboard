@@ -46,21 +46,30 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
       const value = sprint.metrics[key];
       if (value !== null) values[i] = value;
     });
-    const hasValues = values.some(Number.isFinite);
+    const hasValues = key === "density"
+      ? report.sprints.some((sprint) => sprint.metrics.densityStories !== null)
+      : values.some(Number.isFinite);
     if (hasValues) {
-      const series: { name: string; labels: string[]; values: number[] }[] = key === "coverage"
+      const series: { name: string; labels: string[]; values: number[] }[] = key === "density"
         ? [
+            { name: "Total stories", labels, values: report.sprints.map((sprint) => sprint.metrics.densityStories ?? 0) },
+            { name: "Distinct QA bugs", labels, values: report.sprints.map((sprint) => sprint.metrics.densityBugs ?? 0) },
+          ]
+        : key === "coverage"
+          ? [
             { name: "Total test cases", labels, values: report.sprints.map((sprint) => sprint.metrics.coverageTotal ?? 0) },
             { name: "Completed latest runs", labels, values },
           ]
-        : [{ name: metric.unit, labels, values }];
+          : [{ name: metric.unit, labels, values }];
       if (metric.target !== undefined) {
         const target = metric.target;
         series.push({ name: "8-hour benchmark", labels, values: labels.map(() => target) });
       }
       slide.addChart(metric.chart === "bar" ? deck.ChartType.bar : deck.ChartType.line, series, {
         x: 0.52, y: 1.65, w: 8.2, h: 4.63,
-        chartColors: key === "coverage" ? ["7AA5C2", "146C94"] : metric.target === undefined ? ["146C94"] : ["146C94", "A05826"],
+        chartColors: key === "density" ? ["7AA5C2", "C05A4A"]
+          : key === "coverage" ? ["7AA5C2", "146C94"]
+          : metric.target === undefined ? ["146C94"] : ["146C94", "A05826"],
         barDir: "col", barGrouping: "clustered",
         lineSize: 2.6, lineDataSymbol: "circle", lineDataSymbolSize: 5,
         catAxisLabelFontSize: 11, valAxisLabelFontSize: 11, valAxisMinVal: 0,
@@ -68,7 +77,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
         valAxisLabelFormatCode: metric.percent ? "0%" : "#,##0.##",
         showCatAxisTitle: true, catAxisTitle: "Sprint", catAxisTitleFontSize: 11,
         showValAxisTitle: true, valAxisTitle: metric.unit, valAxisTitleFontSize: 11,
-        showLegend: metric.target !== undefined || key === "coverage", legendPos: "b", legendFontSize: 10, displayBlanksAs: "gap",
+        showLegend: metric.target !== undefined || key === "coverage" || key === "density", legendPos: "b", legendFontSize: 10, displayBlanksAs: "gap",
       });
     } else {
       slide.addText(report.sprints.length ? "N/A — No reportable values for this KPI." : "N/A — No PI3 sprints in the Jira snapshot.", {

@@ -24,8 +24,8 @@ export const powerPointMetrics = {
   velocity: { title: "Team Velocity", unit: "Delivered SP", chart: "bar",
     formula: "Sum of story points credited to the sprint of completion across all pods.",
     review: "Compare with Say/Do to put delivery volume in context." },
-  density: { title: "Bug-to-Story Ratio", unit: "Bugs per story", chart: "line",
-    formula: "Distinct QA bugs detected in the sprint ÷ stories in the sprint.",
+  density: { title: "Bug-to-Story Ratio", unit: "Stories and bugs", chart: "bar",
+    formula: "The columns show total stories and distinct QA bugs in each sprint. Bug-to-story ratio = bugs ÷ stories.",
     review: "A higher value means more bugs relative to the number of stories." },
   coverage: { title: "Test Cases: Total and Completed", unit: "Test cases", chart: "bar",
     formula: "Compare sprint-linked test cases with cases whose latest execution is complete (Passed, Failed, or Blocked).",
@@ -54,7 +54,7 @@ function sprintMetrics(
   qa: IssueRow[] | undefined,
   uat: IssueRow[] | undefined,
   testCaseCounts: { total: number; completed: number } | null,
-): Record<PowerPointMetricKey, number | null> & { coverageTotal: number | null } {
+): Record<PowerPointMetricKey, number | null> & { coverageTotal: number | null; densityStories: number | null; densityBugs: number | null } {
   const people = (data.diagnosis.individualContribution?.people ?? []).filter((person) => person.name !== "Unassigned");
   const pointsPerHour = positiveMean(people.map((person) => person.efficiency));
   const delivered = data.velocity.totalFinished;
@@ -66,6 +66,8 @@ function sprintMetrics(
     sayDo: closed && committed > 0 ? delivered / committed : null,
     velocity: delivered,
     density: qa && stories.length > 0 ? qa.length / stories.length : null,
+    densityStories: qa ? stories.length : null,
+    densityBugs: qa ? qa.length : null,
     coverage: testCaseCounts?.completed ?? null,
     coverageTotal: testCaseCounts?.total ?? null,
     uat: uat?.length ?? null,
