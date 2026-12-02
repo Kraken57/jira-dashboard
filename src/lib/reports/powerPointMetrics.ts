@@ -8,15 +8,14 @@ type Metric = {
   formula: string;
   review: string;
   percent?: boolean;
-  target?: number;
 };
 
 export const powerPointMetrics = {
   points: { title: "Delivered Story Points — Average per Contributor", unit: "SP per contributor", chart: "bar",
-    formula: "Total attributed story points ÷ contributors with attributed points.",
+    formula: "Attributed SP = (person’s subtask estimates ÷ all noncanceled subtask estimates) × completed story SP.\nSprint average = total attributed SP ÷ contributors with attributed SP.",
     review: "Each person’s points come from their share of the story’s original estimates." },
   efficiency: { title: "Average Hours Spent per Story Point", unit: "Hours per story point", chart: "bar",
-    formula: "For each contributor in a pod, divide attributed story points by logged hours. Average positive rates, then invert the result to get hours per story point.",
+    formula: "Contributor rate = attributed SP ÷ logged hours.\nPod hours per SP = 1 ÷ mean of positive contributor rates.",
     review: "Pods with no positive attributed points and logged effort show N/A." },
   sayDo: { title: "Say/Do Ratio — Sprint Commitment vs. Delivery", unit: "Delivered commitment", chart: "line", percent: true,
     formula: "Delivered SP ÷ committed SP × 100. Open sprints and zero commitments are N/A.",
@@ -24,18 +23,18 @@ export const powerPointMetrics = {
   velocity: { title: "Team Velocity", unit: "Delivered SP", chart: "bar",
     formula: "Sum of story points credited to the sprint of completion across all pods.",
     review: "Compare with Say/Do to put delivery volume in context." },
-  density: { title: "Bug-to-Story Ratio", unit: "Bugs per 100 stories", chart: "bar",
+  density: { title: "Bugs per 100 Stories", unit: "Bugs per 100 stories", chart: "bar",
     formula: "Distinct QA bugs ÷ stories in the sprint × 100. This expresses the bug count on a common base of 100 stories.",
     review: "A higher value means more bugs relative to the number of stories." },
   coverage: { title: "Test Coverage", unit: "Test cases", chart: "bar",
-    formula: "Compare sprint-linked test cases with cases whose latest execution is complete (Passed, Failed, or Blocked).",
-    review: "Cases without a readable sprint link are excluded. Incomplete Zephyr data is shown as N/A." },
+    formula: "Coverage (%) = completed QA work items ÷ total QA work items × 100.",
+    review: "Source: supplied Sprint 4 QA work-item counts." },
   uat: { title: "Defects Detected in User Acceptance Testing", unit: "UAT defects", chart: "bar",
     formula: "Count distinct bugs returned by the configured UAT Jira query, grouped by Jira sprint membership.",
     review: "A bug can appear in multiple sprints if linked to each in Jira." },
   rejection: { title: "Defect Rejection Rate", unit: "Canceled QA defects", chart: "line", percent: true,
     formula: "Distinct QA defects with status Canceled or Cancelled ÷ all distinct QA defects in the sprint × 100.",
-    review: "This uses the Jira status values your team applies when development cancels a defect." },
+    review: "Use the provided root cause analysis (RCA) to interpret why the defects were canceled." },
 } satisfies Record<string, Metric>;
 
 export type PowerPointMetricKey = keyof typeof powerPointMetrics;
@@ -53,8 +52,7 @@ function sprintMetrics(
   closed: boolean,
   qa: IssueRow[] | undefined,
   uat: IssueRow[] | undefined,
-  testCaseCounts: { total: number; completed: number } | null,
-): Record<PowerPointMetricKey, number | null> & { coverageTotal: number | null; densityStories: number | null; densityBugs: number | null; pointsTotal: number | null; pointsContributorCount: number | null } {
+): Record<PowerPointMetricKey, number | null> & { pointsTotal: number | null; pointsContributorCount: number | null } {
   const people = (data.diagnosis.individualContribution?.people ?? []).filter((person) => person.name !== "Unassigned");
   const pointsPerHour = positiveMean(people.map((person) => person.efficiency));
   const delivered = data.velocity.totalFinished;
@@ -70,10 +68,7 @@ function sprintMetrics(
     sayDo: closed && committed > 0 ? delivered / committed : null,
     velocity: delivered,
     density: qa && stories.length > 0 ? qa.length / stories.length * 100 : null,
-    densityStories: qa ? stories.length : null,
-    densityBugs: qa ? qa.length : null,
-    coverage: testCaseCounts?.completed ?? null,
-    coverageTotal: testCaseCounts?.total ?? null,
+    coverage: null,
     uat: uat?.length ?? null,
     rejection: qa?.length
       ? qa.filter((bug) => /^cancell?ed$/i.test(bug.status.trim())).length / qa.length
@@ -99,7 +94,11 @@ export function buildPowerPointReport(feed: RawFeedPayload) {
     const people = (podData.diagnosis.individualContribution?.people ?? [])
       .filter((person) => person.name !== "Unassigned");
     const pointsPerHour = positiveMean(people.map((person) => person.efficiency));
-    return { pod, hoursPerStoryPoint: pointsPerHour === null ? null : 1 / pointsPerHour };
+    const eligible = people.filter((person) => (person.efficiency ?? 0) > 0);
+    return { pod,
+      loggedHours: eligible.reduce((sum, person) => sum + person.loggedEffortHours, 0),
+      points: eligible.reduce((sum, person) => sum + person.attributedStoryPoints, 0),
+      hoursPerStoryPoint: pointsPerHour === null ? null : 1 / pointsPerHour };
   });
 
   const groupBugs = (rows?: IssueRow[]) => {
@@ -120,39 +119,24 @@ export function buildPowerPointReport(feed: RawFeedPayload) {
 
   const qa = groupBugs(feed.qaDefects);
   const uat = groupBugs(feed.qaUatDefects);
-  const zephyr = feed.zephyr;
-  const zephyrComplete = Boolean(zephyr?.available && !zephyr.message?.toLowerCase().includes("partial"));
-  const issuesByKey = new Map(items.map((item) => [item.key, item]));
-
   return {
     quarter,
     pods,
     podEfficiency,
-    sprints: sprints.map((sprint) => ({
-      label: sprint.id.split("::")[0],
-      dates: sprint.sub,
-      metrics: sprintMetrics(
-        computeDashboardData(feed.items, { ...filters, sprintId: sprint.id }, feed.sprintMeta, feed.config),
-        sprintLifecycle(meta[sprint.id]) === "closed",
-        qa && [...(qa.get(sprint.id)?.values() ?? [])],
-        uat && [...(uat.get(sprint.id)?.values() ?? [])],
-        zephyrComplete ? (() => {
-          const cases = (zephyr?.cases ?? []).filter((testCase) => {
-            const sprintNames = new Set(testCase.sprints);
-            for (const key of testCase.linkedIssueKeys) {
-              for (const name of issuesByKey.get(key)?.sprints ?? []) sprintNames.add(name);
-            }
-            return [...sprintNames].some((name) => (aliases.get(name) ?? name) === sprint.id);
-          });
-          return {
-            total: cases.length,
-            completed: cases.filter((testCase) => {
-              const status = testCase.latestExecution?.statusCategory;
-              return testCase.executionCount > 0 && status !== "pending" && status !== "in-progress";
-            }).length,
-          };
-        })() : null,
-      ),
-    })),
+    sprints: sprints.map((sprint) => {
+      const data = computeDashboardData(feed.items, { ...filters, sprintId: sprint.id }, feed.sprintMeta, feed.config);
+      const bugs = qa && [...(qa.get(sprint.id)?.values() ?? [])];
+      const stories = data.issueList.filter((issue) => /^story$/i.test(issue.workType));
+      return {
+        label: sprint.id.split("::")[0],
+        dates: sprint.sub,
+        densityByPod: Object.fromEntries(pods.map((pod) => {
+          const count = stories.filter((story) => story.podKey === pod).length;
+          return [pod, bugs && count ? bugs.filter((bug) => bug.podKey === pod).length / count * 100 : null];
+        })),
+        metrics: sprintMetrics(data, sprintLifecycle(meta[sprint.id]) === "closed", bugs,
+          uat && [...(uat.get(sprint.id)?.values() ?? [])]),
+      };
+    }),
   };
 }

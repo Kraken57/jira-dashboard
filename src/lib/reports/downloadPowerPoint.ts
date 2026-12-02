@@ -18,7 +18,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
     const muted = "52657A";
     const regular = { fontFace: "Aptos", color: navy, margin: 0 };
     slide.background = { color: "FFFFFF" };
-    slide.addText(`${report.quarter}  /  SPRINT PERFORMANCE`, {
+    slide.addText(`${key === "coverage" ? "SPRINT 4" : report.quarter}  /  SPRINT PERFORMANCE`, {
       ...regular, x: 0.55, y: 0.43, w: 12.2, h: 0.25, fontSize: 12, bold: true, color: "185C85",
     });
     slide.addText(metric.title, {
@@ -27,98 +27,128 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
     slide.addShape(deck.ShapeType.rect, {
       x: 9.02, y: 1.65, w: 3.77, h: 5.1, fill: { color: "EFF5FA" }, line: { color: "EFF5FA" },
     });
-    const info = [
-      { label: "How it’s calculated", text: metric.formula, y: 1.95, height: 1.18 },
-      { label: "Pods included", text: report.pods.join(", ") || "N/A", y: 3.55, height: 0.46 },
-      { label: "Sprints included", text: report.sprints.map((sprint) => sprint.label).join(", ") || "N/A", y: 4.36, height: 0.75 },
-      { label: "Review", text: metric.review, y: 5.58, height: 0.69 },
+    const coverage = [
+      { pod: "DTP", done: 8, total: 10 },
+      { pod: "DTR", done: 12, total: 17 },
+      { pod: "SRG", done: 5, total: 21 },
+      { pod: "ERP", done: 4, total: 5 },
     ];
-    for (const { label, text, y, height } of info) {
-      slide.addText(label, { ...regular, x: 9.25, y, w: 3.3, h: 0.23, fontSize: 13, bold: true });
-      slide.addText(text, {
-        ...regular, x: 9.25, y: y + 0.3, w: 3.3, h: height, fontSize: 13, color: muted, valign: "top", fit: "shrink",
-      });
+    const isCoverage = key === "coverage";
+    const isEfficiency = key === "efficiency";
+    const labels = isCoverage ? coverage.map((row) => row.pod)
+      : isEfficiency ? report.podEfficiency.map((row) => row.pod)
+      : report.sprints.map((row) => row.label);
+    const rawValues = isCoverage ? coverage.map((row) => row.done / row.total)
+      : isEfficiency ? report.podEfficiency.map((row) => row.hoursPerStoryPoint)
+      : report.sprints.map((row) => row.metrics[key]);
+    const values = (raw: (number | null)[]) => {
+      const result = new Array<number>(raw.length);
+      raw.forEach((value, i) => { if (value !== null) result[i] = value; });
+      return result;
+    };
+    const percent = metric.percent || isCoverage;
+    const format = (value: number | null) => value === null ? "N/A"
+      : new Intl.NumberFormat("en", { style: percent ? "percent" : "decimal", maximumFractionDigits: 1 }).format(value);
+    const available = rawValues.filter((value): value is number => value !== null);
+    const main = { name: key === "density" ? "All pods" : isCoverage ? "Completed QA work items" : metric.unit, labels, values: values(rawValues) };
+    const series = [main];
+    if (key === "sayDo" && available.length) {
+      const average = available.reduce((sum, value) => sum + value, 0) / available.length;
+      series.push({ name: "Sprint average", labels, values: labels.map(() => average) });
     }
-
-    const isPodEfficiency = key === "efficiency";
-    const podEfficiency = report.podEfficiency ?? [];
-    const labels = isPodEfficiency ? podEfficiency.map((pod) => pod.pod) : report.sprints.map((sprint) => sprint.label);
-    const values = new Array<number>(labels.length);
-    if (isPodEfficiency) {
-      podEfficiency.forEach((pod, i) => { if (pod.hoursPerStoryPoint !== null) values[i] = pod.hoursPerStoryPoint; });
-    } else {
-      report.sprints.forEach((sprint, i) => {
-        const value = sprint.metrics[key];
-        if (value !== null) values[i] = value;
-      });
-    }
-    const hasValues = values.some(Number.isFinite);
-    if (hasValues) {
-      const pointsSlide = key === "points";
-      const series: { name: string; labels: string[]; values: number[] }[] = key === "coverage"
-          ? [
-            { name: "Total test cases", labels, values: report.sprints.map((sprint) => sprint.metrics.coverageTotal ?? 0) },
-            { name: "Completed latest runs", labels, values },
-          ]
-          : [{ name: metric.unit, labels, values }];
-      if (metric.target !== undefined) {
-        const target = metric.target;
-        series.push({ name: "8-hour benchmark", labels, values: labels.map(() => target) });
-      }
-      slide.addChart(metric.chart === "bar" ? deck.ChartType.bar : deck.ChartType.line, series, {
-        x: 0.52, y: 1.65, w: 8.2, h: pointsSlide ? 3.05 : 4.63,
-        chartColors: key === "density" ? ["C05A4A"]
-          : key === "coverage" ? ["7AA5C2", "146C94"]
-          : metric.target === undefined ? ["146C94"] : ["146C94", "A05826"],
-        barDir: "col", barGrouping: "clustered",
-        lineSize: 2.6, lineDataSymbol: "circle", lineDataSymbolSize: 5,
+    const podColors = ["5796C0", "5B9F79", "D69C41", "9075B6", "CB7778", "50A5A5"];
+    const podSeries = report.pods.map((pod) => ({
+      name: pod, labels, values: values(report.sprints.map((sprint) => sprint.densityByPod[pod] ?? null)),
+    }));
+    const table = key === "points" ? [
+      ["Sprint", "Attributed SP", "Contributors", "Average SP / person"],
+      ...report.sprints.map(({ label, metrics }) => [label, format(metrics.pointsTotal), String(metrics.pointsContributorCount), format(metrics.points)]),
+    ] : isEfficiency ? [
+      ["Pod", "Logged hours¹", "Attributed SP¹", "Hours / SP"],
+      ...report.podEfficiency.map((row) => [row.pod, format(row.loggedHours), format(row.points), format(row.hoursPerStoryPoint)]),
+    ] : isCoverage ? [
+      ["Pod", "Completed", "Total", "Coverage"],
+      ...coverage.map((row) => [row.pod, String(row.done), String(row.total), format(row.done / row.total)]),
+    ] : null;
+    if (available.length) {
+      const options = {
+        x: 0.55, y: 1.65, w: 8.2, h: table ? 2.95 : 4.95,
+        chartColors: ["146C94", "B56A29"],
+        barDir: "col" as const, barGrouping: "clustered" as const,
+        lineSize: 2.5, lineDataSymbol: "circle" as const,
         catAxisLabelFontSize: 11, valAxisLabelFontSize: 11, valAxisMinVal: 0,
-        valGridLine: { color: "DBE5EF", size: 1 },
-        valAxisLabelFormatCode: metric.percent ? "0%" : "#,##0.##",
-        showCatAxisTitle: true, catAxisTitle: isPodEfficiency ? "Pod" : "Sprint", catAxisTitleFontSize: 11,
-        showValAxisTitle: true, valAxisTitle: metric.unit, valAxisTitleFontSize: 11,
-        showLegend: metric.target !== undefined || key === "coverage", legendPos: "b", legendFontSize: 10, displayBlanksAs: "gap",
-      });
-      if (pointsSlide) {
-        const tableTop = 4.9;
-        const rowHeight = Math.min(0.24, 1.72 / Math.max(report.sprints.length, 1));
-        const headerHeight = 0.24;
-        slide.addText("Sprint", { ...regular, x: 0.62, y: tableTop, w: 2.2, h: headerHeight, fontSize: 10, bold: true });
-        slide.addText("Total attributed SP", { ...regular, x: 3.0, y: tableTop, w: 2.1, h: headerHeight, fontSize: 10, bold: true, align: "right" });
-        slide.addText("Contributors", { ...regular, x: 5.28, y: tableTop, w: 1.25, h: headerHeight, fontSize: 10, bold: true, align: "right" });
-        slide.addText("Average SP / contributor", { ...regular, x: 6.52, y: tableTop, w: 2.05, h: headerHeight, fontSize: 10, bold: true, align: "right", fit: "shrink" });
-        report.sprints.forEach((sprint, row) => {
-          const y = tableTop + headerHeight + row * rowHeight;
-          const shaded = row % 2 === 1;
-          if (shaded) slide.addShape(deck.ShapeType.rect, { x: 0.58, y: y - 0.01, w: 8.03, h: rowHeight, fill: { color: "F1F5F9" }, line: { color: "F1F5F9" } });
-          slide.addText(sprint.label, { ...regular, x: 0.62, y, w: 2.2, h: rowHeight, fontSize: 9 });
-          slide.addText(sprint.metrics.pointsTotal === null ? "N/A" : sprint.metrics.pointsTotal.toFixed(1), { ...regular, x: 3.0, y, w: 2.1, h: rowHeight, fontSize: 9, align: "right" });
-          slide.addText(sprint.metrics.pointsContributorCount === null ? "N/A" : String(sprint.metrics.pointsContributorCount), { ...regular, x: 5.28, y, w: 1.25, h: rowHeight, fontSize: 9, align: "right" });
-          slide.addText(sprint.metrics.points === null ? "N/A" : sprint.metrics.points.toFixed(1), { ...regular, x: 6.52, y, w: 2.05, h: rowHeight, fontSize: 9, align: "right" });
-        });
+        valAxisLabelFormatCode: percent ? "0%" : "0.##",
+        showValAxisTitle: true, valAxisTitle: isCoverage ? "Completed (%)" : metric.unit,
+        showLegend: key === "density" || key === "sayDo",
+        legendPos: "b" as const, displayBlanksAs: "gap" as const,
+      };
+      if (key === "density") {
+        slide.addChart([
+          { type: deck.ChartType.bar, data: podSeries, options: { chartColors: podColors } },
+          { type: deck.ChartType.line, data: [main], options: { chartColors: ["142F4C"], lineSize: 3 } },
+        ], [], options);
+      } else {
+        slide.addChart(metric.chart === "line" ? deck.ChartType.line : deck.ChartType.bar, series, options);
       }
     } else {
-      slide.addText(report.sprints.length ? "N/A — No reportable values for this KPI." : "N/A — No PI3 sprints in the Jira snapshot.", {
-        ...regular, x: 0.63, y: 1.65, w: 8.02, h: 4.6, align: "center", fontSize: 19,
-        fill: { color: "F5F8FB" }, color: muted,
+      slide.addText("N/A — No reportable values", { ...regular, x: 0.55, y: 2.7, w: 8.2, h: 0.5, align: "center", fontSize: 18 });
+    }
+    if (table) {
+      const rowHeight = Math.min(0.29, 1.75 / table.length);
+      table.forEach((row, i) => {
+        const y = 4.75 + i * rowHeight;
+        slide.addShape(deck.ShapeType.rect, {
+          x: 0.78, y, w: 7.72, h: rowHeight,
+          fill: { color: i === 0 ? "185C85" : i % 2 ? "EFF5FA" : "FFFFFF" },
+          line: { transparency: 100 },
+        });
+        row.forEach((cell, j) => slide.addText(cell, {
+          ...regular, x: 0.86 + j * 1.93, y, w: 1.77, h: rowHeight,
+          align: "center", fontSize: 10, bold: i === 0, color: i === 0 ? "FFFFFF" : navy, fit: "shrink",
+        }));
       });
     }
-
-    const missingLabels = isPodEfficiency
-      ? podEfficiency.filter((pod) => pod.hoursPerStoryPoint === null).map((pod) => pod.pod)
-      : report.sprints.filter((sprint) => sprint.metrics[key] === null).map((sprint) => sprint.label);
-    if (hasValues && missingLabels.length && key !== "points") {
-      slide.addText(`N/A: ${missingLabels.join(", ")}`, {
-        ...regular, x: 0.7, y: 6.35, w: 8, h: 0.34, fontSize: 11, color: muted, fit: "shrink",
+    if (isEfficiency) {
+      slide.addText("¹ Totals include contributors with both logged hours and attributed points.", {
+        ...regular, x: 0.78, y: 6.57, w: 7.72, h: 0.23, fontSize: 9, color: muted,
       });
     }
-    slide.addText(`Jira snapshot · ${snapshot}`, {
+    const ranked = labels.map((label, i) => ({ label, value: rawValues[i] }))
+      .filter((row) => row.value !== null)
+      .sort((a, b) => (b.value ?? 0) - (a.value ?? 0));
+    const highest = ranked[0];
+    const lowest = ranked.at(-1);
+    const takeaway = highest && lowest
+      ? highest.label === lowest.label ? `${highest.label} recorded ${format(highest.value)}.`
+        : `${lowest.label} recorded ${format(lowest.value)}. ${highest.label} recorded ${format(highest.value)}.`
+      : "No values were available for this metric.";
+    const actions: Record<PowerPointMetricKey, string> = {
+      points: "Review changes in contributor count and delivered points before comparing sprint averages.",
+      efficiency: "Check worklog completeness before comparing pods.",
+      sayDo: "Review scope changes and unfinished commitments in sprints below the average.",
+      velocity: "Check changes in sprint scope and capacity before using velocity for planning.",
+      density: "Review the defects behind the highest ratios and check how many stories were in scope.",
+      coverage: "Confirm what is blocking the remaining QA work items and agree who will complete them.",
+      uat: "Review UAT defects to identify scenarios to add to QA testing.",
+      rejection: metric.review,
+    };
+    const sections = [
+      { label: "How it’s calculated", body: metric.formula, y: 1.88, h: 1.55 },
+      { label: "Report scope", body: isCoverage ? "Sprint 4 · supplied QA work-item counts" : report.pods.join(", ") || "N/A", y: 3.83, h: 0.42 },
+      { label: "Key takeaways", body: takeaway, y: 4.61, h: 0.54 },
+      { label: "Suggested action", body: actions[key], y: 5.62, h: 0.66 },
+    ];
+    for (const section of sections) {
+      slide.addText(section.label, { ...regular, x: 9.25, y: section.y, w: 3.3, h: 0.25, fontSize: 13, bold: true, color: section.y >= 4.61 ? "185C85" : navy });
+      slide.addText(section.body, { ...regular, x: 9.25, y: section.y + 0.31, w: 3.3, h: section.h, fontSize: 12, color: muted, valign: "top", fit: "shrink" });
+    }
+    slide.addText(key === "coverage" ? "Source · supplied Sprint 4 counts" : `Jira snapshot · ${snapshot}`, {
       ...regular, x: 0.55, y: 7.03, w: 9, h: 0.22, fontSize: 10, color: muted,
     });
     slide.addText(`${index + 1} / ${metrics.length}`, {
       ...regular, x: 11.7, y: 7.03, w: 1.08, h: 0.22, align: "right", fontSize: 10, color: muted,
     });
-    slide.addNotes(`Calculation: ${metric.formula}`);
+    slide.addNotes(`Calculation: ${metric.formula}${key === "rejection" ? "\n" + metric.review : ""}`);
   });
 
   await deck.writeFile({
