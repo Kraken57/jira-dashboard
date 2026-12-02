@@ -83,10 +83,12 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
         legendPos: "b" as const, displayBlanksAs: "gap" as const,
       };
       if (key === "density") {
+        // Combo charts supply their data per series. Let PptxGenJS read the third
+        // argument for options rather than treating an empty array as options.
         slide.addChart([
           { type: deck.ChartType.bar, data: podSeries, options: { chartColors: podColors } },
           { type: deck.ChartType.line, data: [main], options: { chartColors: ["142F4C"], lineSize: 3 } },
-        ], [], options);
+        ], undefined!, options);
       } else {
         slide.addChart(metric.chart === "line" ? deck.ChartType.line : deck.ChartType.bar, series, options);
       }
