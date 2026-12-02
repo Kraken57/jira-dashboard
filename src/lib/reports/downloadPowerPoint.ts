@@ -69,6 +69,11 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
     ] : isCoverage ? [
       ["Pod", "Completed", "Total", "Coverage"],
       ...coverage.map((row) => [row.pod, String(row.done), String(row.total), format(row.done / row.total)]),
+    ] : key === "density" ? [
+      ["Sprint", ...report.pods],
+      ...report.sprints.map((sprint) => [
+        sprint.label, ...report.pods.map((pod) => format(sprint.densityByPod[pod] ?? null)),
+      ]),
     ] : null;
     if (available.length) {
       const options = {
@@ -104,10 +109,16 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
           fill: { color: i === 0 ? "185C85" : i % 2 ? "EFF5FA" : "FFFFFF" },
           line: { transparency: 100 },
         });
+        const columnWidth = 7.72 / row.length;
         row.forEach((cell, j) => slide.addText(cell, {
-          ...regular, x: 0.86 + j * 1.93, y, w: 1.77, h: rowHeight,
+          ...regular, x: 0.81 + j * columnWidth, y, w: columnWidth - 0.06, h: rowHeight,
           align: "center", fontSize: 10, bold: i === 0, color: i === 0 ? "FFFFFF" : navy, fit: "shrink",
         }));
+      });
+    }
+    if (key === "density") {
+      slide.addText("0 = no QA bugs returned · N/A = no stories or defect data unavailable", {
+        ...regular, x: 0.78, y: 6.57, w: 7.72, h: 0.23, fontSize: 9, color: muted,
       });
     }
     if (isEfficiency) {
@@ -120,20 +131,41 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
       .sort((a, b) => (b.value ?? 0) - (a.value ?? 0));
     const highest = ranked[0];
     const lowest = ranked.at(-1);
-    const takeaway = highest && lowest
-      ? highest.label === lowest.label ? `${highest.label} recorded ${format(highest.value)}.`
-        : `${lowest.label} recorded ${format(lowest.value)}. ${highest.label} recorded ${format(highest.value)}.`
-      : "No values were available for this metric.";
+    const first = labels.findIndex((_, i) => rawValues[i] !== null);
+    const last = rawValues.reduce((index, value, i) => value === null ? index : i, -1);
+    const latest = rawValues[last];
+    const previous = rawValues[first];
+    const trend = first !== last && latest !== null && previous !== null
+      ? `From ${labels[first]} to ${labels[last]}, the value moved from ${format(previous)} to ${format(latest)}.`
+      : `${labels[last]} recorded ${format(latest ?? null)}.`;
+    let takeaway = trend;
     const actions: Record<PowerPointMetricKey, string> = {
-      points: "Review changes in contributor count and delivered points before comparing sprint averages.",
-      efficiency: "Check worklog completeness before comparing pods.",
-      sayDo: "Review scope changes and unfinished commitments in sprints below the average.",
-      velocity: "Check changes in sprint scope and capacity before using velocity for planning.",
-      density: "Review the defects behind the highest ratios and check how many stories were in scope.",
-      coverage: "Confirm what is blocking the remaining QA work items and agree who will complete them.",
-      uat: "Review UAT defects to identify scenarios to add to QA testing.",
-      rejection: metric.review,
+      points: `Compare attributed points and contributor count for ${labels[first]} and ${labels[last]} to explain the change.`,
+      efficiency: `Check whether worklogs are complete for ${highest?.label} before interpreting its hours per point.`,
+      sayDo: `Compare committed and delivered points in ${lowest?.label} and check what affected delivery.`,
+      velocity: `Review what was delivered in ${labels[last]} before using its point total to plan the next sprint.`,
+      density: "Check the Jira bug and story records behind the highest pod ratios before drawing conclusions.",
+      coverage: "Review the remaining QA work items with the pod and agree on owners.",
+      uat: latest === 0 ? "Confirm the UAT query covers the relevant projects and reporting period." : `Review the UAT defects in ${labels[last]} for scenarios to add to QA testing.`,
+      rejection: latest === 0 ? "Confirm the QA defect query and cancellation status match the team’s workflow." : `Use the provided RCA to review cancellations in ${labels[last]}.`,
     };
+    if (first < 0) {
+      takeaway = "No reportable values were available.";
+      actions[key] = "Check the source data and reporting scope before drawing conclusions.";
+    } else if (isCoverage) {
+      const mostRemaining = [...coverage].sort((a, b) => (b.total - b.done) - (a.total - a.done))[0];
+      takeaway = `${mostRemaining.pod} has the most unfinished QA work: ${mostRemaining.total - mostRemaining.done} of ${mostRemaining.total} items.`;
+      actions.coverage = `Review the unfinished items with ${mostRemaining.pod} and agree who will complete them.`;
+    } else if (isEfficiency && highest && lowest) {
+      takeaway = highest.value === lowest.value
+        ? `The reportable pods recorded ${format(highest.value)} hours per point.`
+        : `${lowest.label} recorded ${format(lowest.value)} hours per point and ${highest.label} recorded ${format(highest.value)}.`;
+    } else if (key === "density") {
+      const zeroCount = podSeries.reduce((sum, pod) => sum + pod.values.filter((value) => value === 0).length, 0);
+      const missingCount = report.pods.length * labels.length - podSeries.reduce((sum, pod) => sum + pod.values.filter(Number.isFinite).length, 0);
+      takeaway = `${zeroCount} pod/sprint results had zero QA bugs. ${missingCount} had no calculable ratio.`;
+      if (missingCount) actions.density = "Check sprint membership and Jira query coverage for pods marked N/A.";
+    }
     const sections = [
       { label: "How it’s calculated", body: metric.formula, y: 1.88, h: 1.55 },
       { label: "Report scope", body: isCoverage ? "Sprint 4 · supplied QA work-item counts" : report.pods.join(", ") || "N/A", y: 3.83, h: 0.42 },

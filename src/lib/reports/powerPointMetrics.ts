@@ -105,7 +105,7 @@ export function buildPowerPointReport(feed: RawFeedPayload) {
     if (!rows) return undefined;
     const groups = new Map<string, Map<string, IssueRow>>();
     for (const bug of rows) {
-      if (!/^bug$/i.test(bug.workType)) continue;
+      if (!/^(bug|defect)$/i.test(bug.workType)) continue;
       for (const name of bug.sprint.split(", ")) {
         const id = aliases.get(name) ?? name;
         if (!sprintIds.has(id)) continue;
