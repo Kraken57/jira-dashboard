@@ -1,9 +1,10 @@
 import type { RawFeedPayload } from "@/lib/jira/types";
-import { buildPowerPointReport, powerPointMetrics, type PowerPointMetric, type PowerPointMetricKey } from "./powerPointMetrics";
+import { buildPowerPointReport, powerPointMetrics, type PowerPointMetric, type PowerPointMetricKey, type PowerPointPi } from "./powerPointMetrics";
 
-export async function downloadPowerPointReport(feed: RawFeedPayload) {
+export async function downloadPowerPointReport(feed: RawFeedPayload, pi: PowerPointPi = 3) {
   const { default: PptxGenJS } = await import("pptxgenjs");
-  const report = buildPowerPointReport(feed);
+  const report = buildPowerPointReport(feed, pi);
+  if (pi === 4 && !report.sprints.length) return false;
   const deck = new PptxGenJS();
   deck.layout = "LAYOUT_WIDE";
   deck.title = `${report.quarter} · Sprint Performance`;
@@ -18,7 +19,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
     const muted = "52657A";
     const regular = { fontFace: "Aptos", color: navy, margin: 0 };
     slide.background = { color: "FFFFFF" };
-    slide.addText(`${key === "coverage" ? "SPRINT 4" : report.quarter}  /  SPRINT PERFORMANCE`, {
+    slide.addText(`${key === "coverage" && pi === 3 ? "SPRINT 4" : report.quarter}  /  SPRINT PERFORMANCE`, {
       ...regular, x: 0.55, y: 0.43, w: 12.2, h: 0.25, fontSize: 12, bold: true, color: "185C85",
     });
     slide.addText(metric.title, {
@@ -27,12 +28,12 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
     slide.addShape(deck.ShapeType.rect, {
       x: 9.02, y: 1.65, w: 3.77, h: 5.1, fill: { color: "EFF5FA" }, line: { color: "EFF5FA" },
     });
-    const coverage = [
+    const coverage = pi === 3 ? [
       { pod: "DTP", done: 8, total: 10 },
       { pod: "DTR", done: 12, total: 17 },
       { pod: "SRG", done: 5, total: 21 },
       { pod: "ERP", done: 4, total: 5 },
-    ];
+    ] : [];
     const isCoverage = key === "coverage";
     const isEfficiency = key === "efficiency";
     const labels = isCoverage ? coverage.map((row) => row.pod)
@@ -168,7 +169,9 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
     }
     const sections = [
       { label: "How it’s calculated", body: metric.formula, y: 1.88, h: 1.55 },
-      { label: "Report scope", body: isCoverage ? "Sprint 4 · supplied QA work-item counts" : report.pods.join(", ") || "N/A", y: 3.83, h: 0.42 },
+      { label: "Report scope", body: isCoverage
+        ? pi === 3 ? "Sprint 4 · supplied QA work-item counts" : "Closed sprints · QA work-item counts unavailable"
+        : [pi === 4 ? "Closed sprints" : "", report.pods.join(", ")].filter(Boolean).join(" · ") || "N/A", y: 3.83, h: 0.42 },
       { label: "Key takeaways", body: takeaway, y: 4.61, h: 0.54 },
       { label: "Suggested action", body: actions[key], y: 5.62, h: 0.66 },
     ];
@@ -176,7 +179,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
       slide.addText(section.label, { ...regular, x: 9.25, y: section.y, w: 3.3, h: 0.25, fontSize: 13, bold: true, color: section.y >= 4.61 ? "185C85" : navy });
       slide.addText(section.body, { ...regular, x: 9.25, y: section.y + 0.31, w: 3.3, h: section.h, fontSize: 12, color: muted, valign: "top", fit: "shrink" });
     }
-    slide.addText(key === "coverage" ? "Source · supplied Sprint 4 counts" : `Jira snapshot · ${snapshot}`, {
+    slide.addText(key === "coverage" && pi === 3 ? "Source · supplied Sprint 4 counts" : `Jira snapshot · ${snapshot}`, {
       ...regular, x: 0.55, y: 7.03, w: 9, h: 0.22, fontSize: 10, color: muted,
     });
     slide.addText(`${index + 1} / ${metrics.length}`, {
@@ -189,4 +192,5 @@ export async function downloadPowerPointReport(feed: RawFeedPayload) {
     fileName: `jira-sprint-performance-${report.quarter.replace(/[^\w]+/g, "-")}-${snapshot}.pptx`,
     compression: true,
   });
+  return true;
 }

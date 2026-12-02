@@ -76,14 +76,17 @@ function sprintMetrics(
   };
 }
 
-export function buildPowerPointReport(feed: RawFeedPayload) {
-  const items = feed.items.filter((item) => !/^cancel{1,2}ed$/i.test(item.status.trim()));
-  const { aliases, meta, items: grouped } = commonizeSprints(items, feed.sprintMeta, allScope);
-  const quarter = grouped.flatMap((item) => item.sprints.map((sprint) => sprint.split("::")[2]))
-    .filter((id) => /^CY\d{2} PI\.3$/.test(id)).sort().at(-1);
-  if (!quarter) return { quarter: "PI3", pods: [], podEfficiency: [], sprints: [] };
+export type PowerPointPi = 3 | 4;
 
-  const filters = { ...allScope, quarterId: quarter };
+export function buildPowerPointReport(feed: RawFeedPayload, pi: PowerPointPi = 3) {
+  const items = feed.items.filter((item) => !/^cancel{1,2}ed$/i.test(item.status.trim()));
+  const allSprints = commonizeSprints(items, feed.sprintMeta, allScope);
+  const quarter = allSprints.items.flatMap((item) => item.sprints.map((sprint) => sprint.split("::")[2]))
+    .filter((id) => /^CY\d{2} PI\.[34]$/.test(id) && id.endsWith(`.${pi}`)).sort().at(-1);
+  if (!quarter) return { quarter: `PI${pi}`, pods: [], podEfficiency: [], sprints: [] };
+
+  const filters: DashboardFilters = { ...allScope, quarterId: quarter, sprintStatus: pi === 4 ? "closed" : "all" };
+  const { aliases, meta, items: grouped } = commonizeSprints(items, feed.sprintMeta, filters);
   const scope = computeDashboardData(feed.items, filters, feed.sprintMeta, feed.config);
   const sprints = scope.sprints.filter((sprint) => sprint.id.split("::")[2] === quarter);
   const sprintIds = new Set(sprints.map((sprint) => sprint.id));
@@ -107,6 +110,7 @@ export function buildPowerPointReport(feed: RawFeedPayload) {
     for (const bug of rows) {
       if (!/^(bug|defect)$/i.test(bug.workType)) continue;
       for (const name of bug.sprint.split(", ")) {
+        if (pi === 4 && sprintLifecycle(feed.sprintMeta[name]) !== "closed") continue;
         const id = aliases.get(name) ?? name;
         if (!sprintIds.has(id)) continue;
         const group = groups.get(id) ?? new Map<string, IssueRow>();
