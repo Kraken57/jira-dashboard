@@ -57,10 +57,6 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pi: PowerPo
       const average = available.reduce((sum, value) => sum + value, 0) / available.length;
       series.push({ name: "Sprint average", labels, values: labels.map(() => average) });
     }
-    const podColors = ["5796C0", "5B9F79", "D69C41", "9075B6", "CB7778", "50A5A5"];
-    const podSeries = report.pods.map((pod) => ({
-      name: pod, labels, values: values(report.sprints.map((sprint) => sprint.densityByPod[pod] ?? null)),
-    }));
     const table = key === "points" ? [
       ["Sprint", "Attributed SP", "Contributors", "Average SP / person"],
       ...report.sprints.map(({ label, metrics }) => [label, format(metrics.pointsTotal), String(metrics.pointsContributorCount), format(metrics.points)]),
@@ -73,31 +69,25 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pi: PowerPo
     ] : key === "density" ? [
       ["Sprint", ...report.pods],
       ...report.sprints.map((sprint) => [
-        sprint.label, ...report.pods.map((pod) => format(sprint.densityByPod[pod] ?? null)),
+        sprint.label, ...report.pods.map((pod) => {
+          const counts = sprint.bugStoryCountsByPod[pod];
+          return counts?.bugs == null ? "N/A" : `${counts.bugs} / ${counts.stories}`;
+        }),
       ]),
     ] : null;
     if (available.length) {
       const options = {
         x: 0.55, y: 1.65, w: 8.2, h: table ? 2.95 : 4.95,
-        chartColors: ["146C94", "B56A29"],
+        chartColors: key === "density" ? ["000000"] : ["146C94", "B56A29"],
         barDir: "col" as const, barGrouping: "clustered" as const,
         lineSize: 2.5, lineDataSymbol: "circle" as const,
         catAxisLabelFontSize: 11, valAxisLabelFontSize: 11, valAxisMinVal: 0,
         valAxisLabelFormatCode: percent ? "0%" : "0.##",
         showValAxisTitle: true, valAxisTitle: isCoverage ? "Completed (%)" : metric.unit,
-        showLegend: key === "density" || key === "sayDo",
+        showLegend: key === "sayDo",
         legendPos: "b" as const, displayBlanksAs: "gap" as const,
       };
-      if (key === "density") {
-        // Combo charts supply their data per series. Let PptxGenJS read the third
-        // argument for options rather than treating an empty array as options.
-        slide.addChart([
-          { type: deck.ChartType.bar, data: podSeries, options: { chartColors: podColors } },
-          { type: deck.ChartType.line, data: [main], options: { chartColors: ["142F4C"], lineSize: 3 } },
-        ], undefined!, options);
-      } else {
-        slide.addChart(metric.chart === "line" ? deck.ChartType.line : deck.ChartType.bar, series, options);
-      }
+      slide.addChart(metric.chart === "line" ? deck.ChartType.line : deck.ChartType.bar, series, options);
     } else {
       slide.addText("N/A — No reportable values", { ...regular, x: 0.55, y: 2.7, w: 8.2, h: 0.5, align: "center", fontSize: 18 });
     }
@@ -118,7 +108,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pi: PowerPo
       });
     }
     if (key === "density") {
-      slide.addText("0 = no QA bugs returned · N/A = no stories or defect data unavailable", {
+      slide.addText("Table values = QA bugs / stories · N/A = defect data unavailable", {
         ...regular, x: 0.78, y: 6.57, w: 7.72, h: 0.23, fontSize: 9, color: muted,
       });
     }
@@ -162,10 +152,10 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pi: PowerPo
         ? `The reportable pods recorded ${format(highest.value)} hours per point.`
         : `${lowest.label} recorded ${format(lowest.value)} hours per point and ${highest.label} recorded ${format(highest.value)}.`;
     } else if (key === "density") {
-      const zeroCount = podSeries.reduce((sum, pod) => sum + pod.values.filter((value) => value === 0).length, 0);
-      const missingCount = report.pods.length * labels.length - podSeries.reduce((sum, pod) => sum + pod.values.filter(Number.isFinite).length, 0);
-      takeaway = `${zeroCount} pod/sprint results had zero QA bugs. ${missingCount} had no calculable ratio.`;
-      if (missingCount) actions.density = "Check sprint membership and Jira query coverage for pods marked N/A.";
+      takeaway = highest
+        ? `${highest.label} had the highest overall rate at ${format(highest.value)} bugs per 100 stories.`
+        : "No reportable bug rates were available.";
+      if (highest) actions.density = `Use the table to review the bug counts and story volume behind ${highest.label}.`;
     }
     const sections = [
       { label: "How it’s calculated", body: metric.formula, y: 1.88, h: 1.55 },

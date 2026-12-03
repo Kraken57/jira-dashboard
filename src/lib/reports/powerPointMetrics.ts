@@ -23,7 +23,7 @@ export const powerPointMetrics = {
   velocity: { title: "Team Velocity", unit: "Delivered SP", chart: "bar",
     formula: "Sum of story points credited to the sprint of completion across all pods.",
     review: "Compare with Say/Do to put delivery volume in context." },
-  density: { title: "Bugs per 100 Stories", unit: "Bugs per 100 stories", chart: "bar",
+  density: { title: "Bugs per 100 Stories", unit: "Bugs per 100 stories", chart: "line",
     formula: "Distinct QA bugs ÷ stories in the sprint × 100. This expresses the bug count on a common base of 100 stories.",
     review: "A higher value means more bugs relative to the number of stories." },
   coverage: { title: "Test Coverage", unit: "Test cases", chart: "bar",
@@ -134,9 +134,9 @@ export function buildPowerPointReport(feed: RawFeedPayload, pi: PowerPointPi = 3
       return {
         label: sprint.id.split("::")[0],
         dates: sprint.sub,
-        densityByPod: Object.fromEntries(pods.map((pod) => {
+        bugStoryCountsByPod: Object.fromEntries(pods.map((pod) => {
           const count = stories.filter((story) => story.podKey === pod).length;
-          return [pod, bugs && count ? bugs.filter((bug) => bug.podKey === pod).length / count * 100 : null];
+          return [pod, { stories: count, bugs: bugs?.filter((bug) => bug.podKey === pod).length ?? null }];
         })),
         metrics: sprintMetrics(data, sprintLifecycle(meta[sprint.id]) === "closed", bugs,
           uat && [...(uat.get(sprint.id)?.values() ?? [])]),
