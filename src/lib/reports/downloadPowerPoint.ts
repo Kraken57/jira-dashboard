@@ -123,7 +123,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pi: PowerPo
     const highest = ranked[0];
     const lowest = ranked.at(-1);
     const first = labels.findIndex((_, i) => rawValues[i] !== null);
-    const last = rawValues.reduce((index, value, i) => value === null ? index : i, -1);
+    const last = rawValues.reduce<number>((index, value, i) => value === null ? index : i, -1);
     const latest = rawValues[last];
     const previous = rawValues[first];
     const trend = first !== last && latest !== null && previous !== null
