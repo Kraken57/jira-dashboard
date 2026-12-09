@@ -520,6 +520,7 @@ export default function DashboardPage() {
               issues={dashboardData.issueList}
               qualityItems={feed?.items?.filter((item) => !/^cancel{1,2}ed$/i.test(item.status.trim()))}
               doneStatuses={feed?.config?.doneStatuses}
+              sprintMeta={feed?.sprintMeta}
               qaDefects={feed?.qaDefects ?? []}
               qaUatDefects={feed?.qaUatDefects}
               qaLeakageDefects={feed?.qaLeakageDefects}

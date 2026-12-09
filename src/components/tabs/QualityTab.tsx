@@ -1,19 +1,30 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   IssueRow,
   QaCapacityData,
   QaMemberStat,
   JiraWorkItem,
   ZephyrData,
+  SprintMeta,
 } from "@/lib/jira/types";
 import { IssuesModal } from "@/components/IssuesModal";
-import { Select } from "@/components/TabFilters";
+import { Select, TabFilters, type FilterState } from "@/components/TabFilters";
 import { DetailModal } from "@/components/DetailModal";
 import { JiraWorkLink } from "@/components/JiraWorkLink";
 
+import { commonizeSprints, sprintLifecycle } from "@/lib/jira/metricsEngine";
+
+const QA_FILTER_DEFAULTS: FilterState = {
+  pod: ["all"], quarter: ["all"], sprint: ["all"], sprintStatus: "all",
+  developer: ["all"], status: "all",
+};
+const EMPTY_SPRINT_META: Record<string, SprintMeta> = {};
+const EMPTY_ITEMS: JiraWorkItem[] = [];
+
 interface QualityTabProps {
+  sprintMeta?: Record<string, SprintMeta>;
   qaCapacity?: QaCapacityData;
   qaRosterConfigured?: number;
   zephyr?: ZephyrData;
@@ -28,7 +39,7 @@ interface QualityTabProps {
   jiraDomain?: string;
 }
 
-export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrLoading = false, issues = [], qualityItems, doneStatuses, qaDefects = [], qaUatDefects, qaLeakageDefects, fetchedAt, jiraDomain }: QualityTabProps) {
+export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrLoading = false, issues = [], qualityItems = EMPTY_ITEMS, sprintMeta = EMPTY_SPRINT_META, doneStatuses, qaDefects = [], qaUatDefects, qaLeakageDefects, fetchedAt, jiraDomain }: QualityTabProps) {
   const [modal, setModal] = useState<{
     title: string;
     subtitle: string;
@@ -57,7 +68,7 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
   // pod/quarter/sprint bar (which is hidden on this tab).
   const [qaPod, setQaPod] = useState("all");
   const [qaMember, setQaMember] = useState("all");
-  const [defectPod, setDefectPod] = useState("all");
+  const [defectFilters, setDefectFilters] = useState(QA_FILTER_DEFAULTS);
   const [defectReporterSearch, setDefectReporterSearch] = useState("");
   const [selectedZephyrMember, setSelectedZephyrMember] = useState<string | null>(null);
   const [zephyrScope, setZephyrScope] = useState("all");
@@ -65,45 +76,57 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
   const [zephyrSprint, setZephyrSprint] = useState("all");
   const [zephyrExecutionStatus, setZephyrExecutionStatus] = useState("all");
 
-  const defectPodKey = (issue: IssueRow) => issue.podName || issue.podKey || issue.projectName || issue.projectKey || "UNKNOWN";
+  type DefectPodFields = Pick<IssueRow, "podName" | "podKey" | "projectName" | "projectKey">;
+  const defectPodKey = (issue: DefectPodFields) => issue.podName || issue.podKey || issue.projectName || issue.projectKey || "UNKNOWN";
   const defectPods = Array.from(
     new Map(qaDefects.map((issue) => {
       const key = defectPodKey(issue);
       return [key, { key, name: issue.podName || issue.projectName || issue.podKey || issue.projectKey || key }] as const;
     })).values()
   ).sort((a, b) => a.name.localeCompare(b.name));
-  const defectScope = qaDefects.filter((issue) =>
-    defectPod === "all" || defectPodKey(issue) === defectPod
-  );
+  const { aliases } = useMemo(() => commonizeSprints(qualityItems, sprintMeta, {
+    podId: "all", quarterId: "all", sprintId: "all",
+  }), [qualityItems, sprintMeta]);
+  const includes = (selected: string[], value: string) => selected.includes("all") || selected.includes(value);
+  const sprintNames = (issue: IssueRow) => issue.sprint === "Backlog" ? [] : issue.sprint.split(", ");
+  const quarterOf = (name: string) => (aliases.get(name) ?? name).split("::")[2] ?? "";
+  const matchesLifecycle = (name: string) => defectFilters.sprintStatus === "all" ||
+    sprintLifecycle(sprintMeta[name]) === defectFilters.sprintStatus;
+  const matchesPod = (issue: DefectPodFields) => includes(defectFilters.pod, defectPodKey(issue));
+  const inDefectScope = (names: string[]) => {
+    if (defectFilters.quarter.includes("all") && defectFilters.sprint.includes("all") && defectFilters.sprintStatus === "all") return true;
+    return names.some((name) => matchesLifecycle(name) && includes(defectFilters.quarter, quarterOf(name)) &&
+      includes(defectFilters.sprint, name));
+  };
+  const podSprintNames = [...new Set(qaDefects.filter(matchesPod).flatMap(sprintNames))];
+  const defectQuarters = [...new Set(podSprintNames.map(quarterOf).filter(Boolean))].sort().reverse();
+  const defectSprints = podSprintNames.filter((name) => matchesLifecycle(name) &&
+    includes(defectFilters.quarter, quarterOf(name))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const allReporterNames = Array.from(new Set(qaDefects.map((issue) => issue.reporter || "Unassigned")))
     .sort((a, b) => a.localeCompare(b));
-  const defectRows = defectScope.filter((issue) =>
-    !defectReporterSearch.trim() || (issue.reporter || "Unassigned").toLowerCase().includes(defectReporterSearch.trim().toLowerCase())
+  const scopeAdditionalDefects = (rows?: IssueRow[]) => rows?.filter((issue) =>
+    matchesPod(issue) && inDefectScope(sprintNames(issue)) &&
+    (!defectReporterSearch.trim() || (issue.reporter || "Unassigned").toLowerCase().includes(defectReporterSearch.trim().toLowerCase()))
   );
+  const defectRows = scopeAdditionalDefects(qaDefects) ?? [];
   const reporterNames = Array.from(new Set(defectRows.map((issue) => issue.reporter || "Unassigned")))
     .sort((a, b) => a.localeCompare(b));
-  const defectColumns = defectPod === "all"
-    ? defectPods
-    : defectPods.filter((pod) => pod.key === defectPod);
+  const defectColumns = defectPods.filter((pod) => includes(defectFilters.pod, pod.key));
   const defectsFor = (reporter: string, podKey: string) => defectRows.filter((issue) =>
     (issue.reporter || "Unassigned") === reporter && defectPodKey(issue) === podKey
-  );
-  const scopeAdditionalDefects = (rows?: IssueRow[]) => rows?.filter((issue) =>
-    (defectPod === "all" || defectPodKey(issue) === defectPod) &&
-    (!defectReporterSearch.trim() || (issue.reporter || "Unassigned").toLowerCase().includes(defectReporterSearch.trim().toLowerCase()))
   );
   const uatDefectRows = scopeAdditionalDefects(qaUatDefects);
   const leakageDefectRows = scopeAdditionalDefects(qaLeakageDefects);
   const uniqueIssues = (rows: IssueRow[]) => Array.from(new Map(rows.map((issue) => [issue.key, issue] as const)).values());
   const isCompletedDefect = (issue: IssueRow) => issue.isDone || /^(done|accepted|released|closed|resolved|completed)$/i.test(issue.status);
   const isCancelledDefect = (issue: IssueRow) => /^(?:cancell?ed|rejected|won't do|wont do)$/i.test(issue.status);
-  const defectAnalysisRows = uniqueIssues(defectRows.filter((issue) => /^bug$/i.test(issue.workType)));
+  const defectAnalysisRows = uniqueIssues(defectRows.filter((issue) => /^(bug|defect)$/i.test(issue.workType)));
   const cancelledDefectRows = defectAnalysisRows.filter(isCancelledDefect);
   const completedDefectRows = defectAnalysisRows.filter((issue) => isCompletedDefect(issue) && !isCancelledDefect(issue));
   const openDefectRows = defectAnalysisRows.filter((issue) => !isCompletedDefect(issue) && !isCancelledDefect(issue));
   const qaDefectCount = defectAnalysisRows.length;
-  const scopedUatRows = uniqueIssues(uatDefectRows ?? []).filter((issue) => /^bug$/i.test(issue.workType));
-  const scopedLeakageRows = uniqueIssues(leakageDefectRows ?? []).filter((issue) => /^bug$/i.test(issue.workType));
+  const scopedUatRows = uniqueIssues(uatDefectRows ?? []).filter((issue) => /^(bug|defect)$/i.test(issue.workType));
+  const scopedLeakageRows = uniqueIssues(leakageDefectRows ?? []).filter((issue) => /^(bug|defect)$/i.test(issue.workType));
   const defectKeys = new Set(defectAnalysisRows.map((issue) => issue.key));
   const matchedLeakageRows = scopedLeakageRows.filter((issue) => defectKeys.has(issue.key));
   const leakedDefectCount = matchedLeakageRows.length;
@@ -113,11 +136,11 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
         .filter((issue) =>
           (doneStatuses ?? ["Done", "Accepted", "Released", "Closed", "Resolved"]).includes(issue.status) &&
           !/^sub-?task$/i.test(issue.workType) &&
-          (defectPod === "all" || (issue.podName || issue.podKey || issue.projectName || issue.projectKey || "UNKNOWN") === defectPod)
+          matchesPod(issue) && inDefectScope(issue.sprints)
         )
         .reduce((total, issue) => total + (issue.storyPoints || 0), 0)
     : issues
-        .filter((issue) => issue.isDone && (defectPod === "all" || defectPodKey(issue) === defectPod))
+        .filter((issue) => issue.isDone && matchesPod(issue) && inDefectScope(sprintNames(issue)))
         .reduce((total, issue) => total + (issue.storyPoints || 0), 0);
   const defectDensity = deliveredStoryPoints
     ? Number(((qaDefectCount / deliveredStoryPoints) * 100).toFixed(1))
@@ -501,7 +524,7 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
                 <input
                   list="qa-reporter-name-options"
                   value={defectReporterSearch}
-                  onChange={(event) => setDefectReporterSearch(event.target.value)}
+                  onChange={(event) => { setDefectReporterSearch(event.target.value); setModal(null); }}
                   placeholder="Search reporter by name"
                   aria-label="Search QA reporter by name"
                   className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm text-slate-800 outline-none placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
@@ -510,28 +533,49 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
                   {allReporterNames.map((name) => <option key={name} value={name} />)}
                 </datalist>
               </label>
-              <label className="block sm:w-56">
-                <span className="sr-only">Filter defects by pod</span>
-                <select
-                  value={defectPod}
-                  onChange={(event) => setDefectPod(event.target.value)}
-                  aria-label="Filter QA defects by pod"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium text-slate-800 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
-                >
-                  <option value="all">All pods</option>
-                  {defectPods.map((pod) => <option key={pod.key} value={pod.key}>{pod.name}</option>)}
-                </select>
-              </label>
             </div>
           </div>
+        </div>
+
+        <div className="px-5 pt-4 sm:px-7">
+          <TabFilters title="QA Defects" keys={["pod", "quarter", "sprintStatus", "sprint"]}
+            value={defectFilters}
+            options={{
+              pod: [{ id: "all", name: "All pods" }, ...defectPods.map(({ key, name }) => ({ id: key, name }))],
+              quarter: [{ id: "all", name: "All quarters / PIs" }, ...defectQuarters.map((id) => ({ id, name: id }))],
+              sprintStatus: [
+                { id: "all", name: "Any Sprint Status" },
+                { id: "open", name: "Open Sprints" },
+                { id: "closed", name: "Closed Sprints" },
+              ],
+              sprint: [{ id: "all", name: "All sprints" }, ...defectSprints.map((id) => ({ id, name: id }))],
+            }}
+            onChange={(key, value) => {
+              setModal(null);
+              setDefectFilters((previous) => {
+                if (key === "sprintStatus" && (value === "all" || value === "open" || value === "closed")) {
+                  return { ...previous, sprintStatus: value, sprint: ["all"] };
+                }
+                if (!Array.isArray(value)) return previous;
+                if (key === "pod") return { ...previous, pod: value, quarter: ["all"], sprint: ["all"] };
+                if (key === "quarter") return { ...previous, quarter: value, sprint: ["all"] };
+                if (key === "sprint") return { ...previous, sprint: value };
+                return previous;
+              });
+            }}
+            onReset={() => {
+              setDefectFilters(QA_FILTER_DEFAULTS);
+              setDefectReporterSearch("");
+              setModal(null);
+            }}
+          />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-5 sm:px-7">
           <div>
             <h3 className="text-sm font-bold text-slate-900">Defect metrics</h3>
-            <p className="mt-0.5 text-[11px] text-slate-500">Select any metric for its definition and matching Jira defects · filtered by pod and reporter search</p>
+            <p className="mt-0.5 text-[11px] text-slate-500">Select any metric for its definition and matching Jira defects · uses the selected QA Defects filters</p>
           </div>
-          <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-semibold text-slate-600">{defectPod === "all" ? "All pods" : defectPods.find((pod) => pod.key === defectPod)?.name ?? defectPod}</span>
         </div>
         <div className="grid grid-cols-2 gap-2.5 border-b border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-4 sm:gap-3 sm:p-5">
           {defectMetricCards.map((card) => (
