@@ -4,7 +4,6 @@ import { useMemo, useState } from "react";
 import {
   IssueRow,
   QaCapacityData,
-  QaMemberStat,
   JiraWorkItem,
   ZephyrData,
   SprintMeta,
@@ -26,7 +25,8 @@ const EMPTY_ITEMS: JiraWorkItem[] = [];
 interface QualityTabProps {
   sprintMeta?: Record<string, SprintMeta>;
   qaCapacity?: QaCapacityData;
-  qaRosterConfigured?: number;
+  testIssueTypes?: string[];
+  subtaskDoneStatuses?: string[];
   zephyr?: ZephyrData;
   zephyrLoading?: boolean;
   issues?: IssueRow[];
@@ -39,7 +39,7 @@ interface QualityTabProps {
   jiraDomain?: string;
 }
 
-export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrLoading = false, issues = [], qualityItems = EMPTY_ITEMS, sprintMeta = EMPTY_SPRINT_META, doneStatuses, qaDefects = [], qaUatDefects, qaLeakageDefects, fetchedAt, jiraDomain }: QualityTabProps) {
+export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneStatuses = [], zephyr, zephyrLoading = false, issues = [], qualityItems = EMPTY_ITEMS, sprintMeta = EMPTY_SPRINT_META, doneStatuses, qaDefects = [], qaUatDefects, qaLeakageDefects, fetchedAt, jiraDomain }: QualityTabProps) {
   const [modal, setModal] = useState<{
     title: string;
     subtitle: string;
@@ -66,9 +66,7 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
   const [expandedZephyrPod, setExpandedZephyrPod] = useState<string | null>(null);
   // QA tab owns its filters: an in-tab pod filter independent from the shared
   // pod/quarter/sprint bar (which is hidden on this tab).
-  const [qaPod, setQaPod] = useState("all");
-  const [capacitySprint, setCapacitySprint] = useState("all");
-  const [qaMember, setQaMember] = useState("all");
+  const [capacityFilters, setCapacityFilters] = useState(QA_FILTER_DEFAULTS);
   const [defectFilters, setDefectFilters] = useState(QA_FILTER_DEFAULTS);
   const [defectReporterSearch, setDefectReporterSearch] = useState("");
   const [selectedZephyrMember, setSelectedZephyrMember] = useState<string | null>(null);
@@ -189,16 +187,6 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
     teal: "border-teal-100 text-teal-700 hover:border-teal-300",
   };
 
-  const openMember = (m: QaMemberStat) => {
-    const s = sliced(m);
-    open(
-      `QA Workload · ${m.name}`,
-      `${s.assigned} items · ${m.podNames.join(", ") || m.podKeys.join(", ") || "no pod"} · ${s.allocated} of ${m.capacityHours} hrs allocated · ${s.tests} test case${s.tests === 1 ? "" : "s"}`,
-      memberIssueRows(m)
-    );
-  };
-
-  // In-tab pod options derive from the QA members' actual teams.
   const zephyrCases = zephyr?.cases ?? [];
   const openZephyrModal = (title: string, subtitle: string, cases: NonNullable<ZephyrData["cases"]>) => {
     setZephyrModalSearch("");
@@ -271,35 +259,6 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
     .filter((name) => matchesZephyrLifecycle(name) &&
       (zephyrQuarter === "all" || quarterFromZephyrSprint(name) === zephyrQuarter))
     .map(sprintGroup))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  const qaPodOptions = Array.from(new Set([
-    ...(qaCapacity?.members ?? []).flatMap((m) => m.podNames),
-    ...zephyrCases.flatMap((testCase) => testCase.podNames),
-  ])).sort((a, b) => a.localeCompare(b));
-
-  const sliceMember = (m: QaMemberStat) => {
-    if (qaPod === "all") return { allocated: m.allocatedHours, supported: m.supportedHours, available: m.availableHours, tests: m.testCases, openTests: m.openTestCases, assigned: m.assignedIssues };
-    const selectedPodKeys = new Set(m.podKeys.filter((key, index) => key === qaPod || m.podNames[index] === qaPod));
-    const totalHoursByPod = m.hoursByPod ?? {};
-    const supByPod = m.supportByPod ?? {};
-    const tesByPod = m.testsByPod ?? {};
-    const openTesByPod = m.openTestsByPod ?? {};
-    const issByPod = m.issuesByPod ?? {};
-    const keys = new Set([...Object.keys(totalHoursByPod), ...Object.keys(supByPod), ...Object.keys(tesByPod), ...Object.keys(openTesByPod), ...Object.keys(issByPod)]);
-    const matchingKeys = Array.from(keys).filter((key) => selectedPodKeys.has(key));
-    const sumForPod = (map: Record<string, number>) => matchingKeys.reduce((total, key) => total + (map[key] ?? 0), 0);
-    const supported = sumForPod(supByPod);
-    const allocated = Math.max(0, Math.round((sumForPod(totalHoursByPod) - supported) * 10) / 10);
-    const load = Math.round((allocated + supported) * 10) / 10;
-    return {
-      allocated,
-      supported,
-      available: Math.round(Math.max(0, (m.capacityHours ?? 0) - load) * 10) / 10,
-      tests: sumForPod(tesByPod),
-      openTests: sumForPod(openTesByPod),
-      assigned: sumForPod(issByPod),
-    };
-  };
-
   // Cards, filters, pod/sprint summaries, and their popups all use the same
   // latest execution outcome. A case with no execution is counted as pending.
   const latestExecutionCategory = (testCase: (typeof zephyrCases)[number]) =>
@@ -498,66 +457,72 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
     }).sort((a, b) => a.pod.localeCompare(b.pod));
   })();
 
-  const sliced = (m: QaMemberStat) => sliceMember(m);
-  const qaVisibleMembers = (qaCapacity?.members ?? []).filter((member) =>
-    qaPod === "all" || member.podNames.includes(qaPod) || member.podKeys.includes(qaPod) ||
-      zephyrCases.some((testCase) => (testCase.ownerName === member.name || (member.aliasNames ?? []).includes(testCase.ownerName)) && testCase.podNames.includes(qaPod))
-  ).filter((member) => qaMember === "all" || member.name === qaMember || (member.aliasNames ?? []).includes(qaMember));
-  const capacityPodItems = qualityItems.filter((item) => qaPod === "all" || item.podName === qaPod || item.podKey === qaPod);
-  const capacitySourceSprints = [...new Set(capacityPodItems.flatMap((item) => item.sprints))];
-  const capacitySprintOptions = [...new Set(capacitySourceSprints.map(sprintGroup))]
-    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const capacityItemsByKey = new Map(qualityItems.map((item) => [item.key, item]));
-  const sprintCapacityRows = capacitySprint === "all" ? [] : qaVisibleMembers.map((member) => {
-    const names = new Set([member.name, ...(member.aliasNames ?? [])].map(normalizePerson));
-    const assigned = capacityPodItems.filter((item) => {
-      const namesOfSprints = item.sprints.length ? item.sprints : capacityItemsByKey.get(item.parentKey ?? "")?.sprints ?? [];
-      return names.has(normalizePerson(item.assignee ?? "")) && namesOfSprints.some((name) => sprintGroup(name) === capacitySprint);
-    });
-    const selectedNames = capacitySourceSprints.filter((name) => sprintGroup(name) === capacitySprint);
-    const workdays = new Set<string>();
-    for (const name of selectedNames) {
-      const meta = sprintMeta[name];
-      const start = Date.parse(meta?.startDate ?? "");
-      const end = Date.parse(meta?.endDate ?? "");
-      for (let day = Math.floor(start / 86400000) * 86400000; day < end && day < start + 90 * 86400000; day += 86400000) {
-        const date = new Date(day);
-        if (date.getUTCDay() > 0 && date.getUTCDay() < 6) workdays.add(date.toISOString().slice(0, 10));
-      }
+  const capacityPodKey = (item: DefectPodFields) => item.podKey || item.projectKey || defectPodKey(item);
+  const capacityPods = [...new Map([...qualityItems, ...qaDefects].map((item) => [
+    capacityPodKey(item), { id: capacityPodKey(item), name: defectPodKey(item) },
+  ])).values()].sort((a, b) => a.name.localeCompare(b.name));
+  const capacityPodMatches = (item: DefectPodFields) => includes(capacityFilters.pod, capacityPodKey(item));
+  const sprintNamesForWork = (item: JiraWorkItem) =>
+    item.sprints.length ? item.sprints : capacityItemsByKey.get(item.parentKey ?? "")?.sprints ?? [];
+  const capacityNames = [...new Set([
+    ...qualityItems.filter(capacityPodMatches).flatMap(sprintNamesForWork),
+    ...qaDefects.filter(capacityPodMatches).flatMap(sprintNames),
+  ])];
+  const capacityQuarters = [...new Set(capacityNames.map(quarterOf))]
+    .filter((id) => id && id.toLowerCase() !== "all").sort().reverse();
+  const matchesCapacitySprint = (name: string) =>
+    includes(capacityFilters.quarter, quarterOf(name)) &&
+    (capacityFilters.sprintStatus === "all" || sprintLifecycle(sprintMeta[name]) === capacityFilters.sprintStatus);
+  const capacitySprints = [...new Set(capacityNames.filter(matchesCapacitySprint).map(sprintGroup))]
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const scopedCapacity = !capacityFilters.quarter.includes("all") ||
+    capacityFilters.sprintStatus !== "all" || !capacityFilters.sprint.includes("all");
+  const matchesCapacity = (item: DefectPodFields, names: string[]) =>
+    capacityPodMatches(item) && (!scopedCapacity || names.some((name) =>
+      matchesCapacitySprint(name) && includes(capacityFilters.sprint, sprintGroup(name))));
+  const isSubtask = (type: string) => /^sub[ -]?task$/i.test(type);
+  const isTestItem = (type: string) => testIssueTypes.some((testType) => testType.toLowerCase() === type.toLowerCase());
+  const isCanceledWork = (status: string) => /^cancell?ed$/i.test(status.trim());
+  const allocatedHours = 8 * 5;
+  const displayHours = (value: number | null) => value === null ? "N/A" : Number(value.toFixed(1));
+  const capacityWork = new Map<string, IssueRow>();
+  for (const issue of qaDefects) {
+    if (!capacityItemsByKey.has(issue.key) && !isCanceledWork(issue.status) && matchesCapacity(issue, sprintNames(issue))) {
+      capacityWork.set(issue.key, issue);
     }
-    return {
-      name: member.name,
-      planned: workdays.size ? workdays.size * member.capacityHours / 5 : null,
-      assigned: assigned.length,
-      estimated: assigned.reduce((sum, item) => sum + (item.originalEstimateSeconds ?? 0), 0) / 3600,
-      logged: assigned.reduce((sum, item) => sum + (item.timeSpentSeconds ?? 0), 0) / 3600,
-      missing: assigned.filter((item) => !(item.originalEstimateSeconds ?? 0)).length,
-    };
-  });
-  const qaScopeTotals = qaVisibleMembers.reduce((totals, member) => {
-    const slice = sliced(member);
-    totals.capacity += member.capacityHours;
-    totals.allocated += slice.allocated;
-    totals.supported += slice.supported;
-    totals.available += slice.available;
-    return totals;
-  }, { capacity: 0, allocated: 0, supported: 0, available: 0 });
-
-  const memberIssueRows = (m: QaMemberStat) =>
-    issues.filter((i) => new Set([m.name, ...(m.aliasNames ?? [])]).has(i.assignee));
-
-  // Utilization bar color: green under 70% load, amber 70-100, red over.
-  const loadColor = (pct: number) =>
-    pct <= 70
-      ? "bg-jira-green"
-      : pct <= 100
-      ? "bg-jira-amber"
-      : "bg-jira-red";
-  const memberUtilisation = (member: QaMemberStat) => {
-    const current = sliced(member);
-    const load = current.allocated + current.supported;
-    return member.capacityHours > 0 ? Math.min(200, Math.round((load / member.capacityHours) * 100)) : 0;
-  };
+  }
+  for (const item of capacityItemsByKey.values()) {
+    const names = sprintNamesForWork(item);
+    if (isCanceledWork(item.status) || !matchesCapacity(item, names)) continue;
+    capacityWork.set(item.key, {
+      ...item,
+      sprint: names.join(", ") || "Backlog",
+      assignee: item.assignee || "Unassigned",
+      priority: item.priority || "Unspecified",
+      createdDate: item.createdDate || "",
+      isDone: (doneStatuses ?? []).includes(item.status) ||
+        (isSubtask(item.workType) && subtaskDoneStatuses.includes(item.status)),
+      originalEstimateHours: (item.originalEstimateSeconds ?? 0) / 3600,
+      loggedEffortHours: (item.timeSpentSeconds ?? 0) / 3600,
+    });
+  }
+  const capacityRows = qaRoster.filter((member) => includes(capacityFilters.developer, member.name)).flatMap((member) => {
+    const names = new Set([member.name, ...(member.aliasNames ?? [])].map(normalizePerson));
+    const work = [...capacityWork.values()].filter((issue) => names.has(normalizePerson(issue.assignee)));
+    if (!capacityFilters.pod.includes("all") && !work.length &&
+        !member.podKeys.some((key) => capacityFilters.pod.includes(key))) return [];
+    const complete = work.filter((issue) => issue.isDone).length;
+    const stories = work.filter((issue) => /^story$/i.test(issue.workType)).length;
+    const subtasks = work.filter((issue) => isSubtask(issue.workType)).length;
+    const bugs = work.filter((issue) => /^(bug|defect)$/i.test(issue.workType)).length;
+    const tests = work.filter((issue) => isTestItem(issue.workType)).length;
+    const logged = work.some((issue) => issue.loggedEffortHours == null) ? null
+      : work.reduce((sum, issue) => sum + (issue.loggedEffortHours ?? 0), 0);
+    const estimated = work.reduce((sum, issue) => sum + (issue.originalEstimateHours ?? 0), 0);
+    return { name: member.name, work, complete, stories, subtasks, bugs, tests, logged, estimated,
+      available: logged === null ? null : Math.max(0, allocatedHours - logged) };
+  }).sort((a, b) => a.name.localeCompare(b.name));
 
   return (
     <div className="space-y-6">
@@ -1026,254 +991,68 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
               </p>
             </div>
           )}
-          {qaCapacity.members.length === 0 && qaRosterConfigured === 0 && (
-            <div className="bg-white border border-jira-amber/40 rounded-lg p-5 shadow-sm">
-              <h2 className="text-base font-bold text-jira-text">QA Team Capacity &amp; Workload</h2>
-              <p className="text-sm text-jira-text-muted mt-2">
-                No QA members are configured yet. Add the QA names to your environment
-                (<code className="font-mono">JIRA_QA_MEMBERS</code> in <code className="font-mono">.env.local</code>
-                for localhost, or Forge variables for Jira), then restart <code className="font-mono">pnpm dev</code>.
-                See <code className="font-mono">documentation/08-complete-system-guide.md</code>, section 3.3.1.
-              </p>
-            </div>
-          )}
-          <div className="bg-white border border-jira-border rounded-lg p-5 shadow-sm">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-jira-border pb-4 mb-4">
-              <div>
-                <h2 className="text-base font-bold text-jira-text">QA Team Capacity &amp; Workload</h2>
-                <p className="text-xs text-jira-text-muted mt-0.5">
-                  {qaVisibleMembers.length} members · {capacitySprint === "all" ? `weekly capacity ${qaScopeTotals.capacity} hrs` : sprintLabel(capacitySprint)} ·{" "}
-                  {zephyr?.available && typeof zephyr.testCasesTotal === "number"
-                    ? `${zephyr.testCasesTotal} Zephyr test cases · `
-                    : ""}
-                  {qaCapacity.testCasesTotal} Jira test-type issues tracked
-                </p>
-              </div>
-              <div className="flex items-center gap-2 self-start sm:self-auto">
-                {capacitySprint === "all" && <span className="text-xs font-semibold px-3 py-1 bg-jira-blue-bg text-jira-blue rounded-full border border-jira-blue/20">
-                  {qaScopeTotals.available} hrs available
-                </span>}
-                <select
-                  value={qaPod}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setQaPod(next);
-                    setCapacitySprint("all");
-                    setModal(null);
-                  }}
-                  className="text-xs font-semibold px-2 py-1.5 bg-white border border-jira-border rounded"
-                  aria-label="Filter QA team by pod"
-                >
-                  <option value="all">All pods</option>
-                  {qaPodOptions.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
-                <select value={qaMember} onChange={(event) => setQaMember(event.target.value)} aria-label="Filter QA workload by member" className="text-xs font-semibold px-2 py-1.5 bg-white border border-jira-border rounded">
-                  <option value="all">All members</option>
-                  {qaCapacity.members.map((member) => <option key={member.name} value={member.name}>{member.name}</option>)}
-                </select>
-              </div>
-            </div>
-
-            <div className="mb-4 max-w-sm">
-              <Select label="QA Capacity Sprint" value={capacitySprint} onChange={setCapacitySprint} items={[
-                { id: "all", name: "Weekly overview" },
-                ...capacitySprintOptions.map((id) => ({ id, name: sprintLabel(id) })),
-              ]} />
-            </div>
-            {capacitySprint !== "all" ? (
-              <div className="overflow-x-auto">
-                <p className="mb-3 text-xs text-slate-600">Planned hours use sprint weekdays and the configured weekly capacity. Logged hours are Jira totals on assigned work items.</p>
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-slate-50"><tr>
-                    {["QA member", "Planned hours", "Assigned items", "Original estimates (h)", "Logged effort (h)", "Without estimate"].map((label) =>
-                      <th key={label} scope="col" className="px-3 py-2">{label}</th>)}
-                  </tr></thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {sprintCapacityRows.map((row) => <tr key={row.name}>
-                      <th scope="row" className="px-3 py-2 font-medium">{row.name}</th>
-                      {[row.planned, row.assigned, row.estimated, row.logged, row.missing].map((value, index) =>
-                        <td key={index} className="px-3 py-2 tabular-nums">{value === null ? "N/A" : Number(value.toFixed(1))}</td>)}
-                    </tr>)}
-                    {!sprintCapacityRows.length && <tr><td className="px-3 py-4" colSpan={6}>No QA members match this selection.</td></tr>}
-                  </tbody>
-                </table>
-              </div>
-            ) : <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-5">
-              <button
-                type="button"
-                onClick={() =>
-                  open(
-                    "Total QA Capacity",
-                    `${qaVisibleMembers.length} members · header rows below show per-person splits`,
-                    qaVisibleMembers.flatMap((m) =>
-                      issues.filter(
-                        (i) => new Set([m.name, ...(m.aliasNames ?? [])]).has(i.assignee)
-                      )
-                    )
-                  )
-                }
-                className="text-left p-4 bg-jira-bg rounded-lg border border-jira-border/50 hover:border-jira-blue/50 hover:shadow-sm transition"
-              >
-                <p className="text-xs uppercase text-jira-text-muted font-bold">Total QA Capacity</p>
-                <p className="text-2xl font-bold text-jira-text mt-1">{qaScopeTotals.capacity} hrs</p>
-                <p className="text-[11px] text-jira-text-light mt-1">Per member · weekly</p>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  open(
-                    "Allocated Hours",
-                    `Open assigned work across ${qaVisibleMembers.length} QA members`,
-                    qaVisibleMembers.flatMap((m) =>
-                      issues.filter(
-                        (i) =>
-                          new Set([m.name, ...(m.aliasNames ?? [])]).has(i.assignee) &&
-                          !i.isDone
-                      )
-                    )
-                  )
-                }
-                className="text-left p-4 bg-jira-bg rounded-lg border border-jira-border/50 hover:border-jira-blue/50 hover:shadow-sm transition"
-              >
-                <p className="text-xs uppercase text-jira-text-muted font-bold">Allocated</p>
-                <p className="text-2xl font-bold text-jira-blue mt-1">{qaScopeTotals.allocated} hrs</p>
-                <p className="text-[11px] text-jira-text-light mt-1">Open assigned work</p>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  open(
-                    "Supported Load",
-                    "Open work on support-type issues",
-                    qaVisibleMembers.flatMap((m) =>
-                      issues.filter(
-                        (i) =>
-                          new Set([m.name, ...(m.aliasNames ?? [])]).has(i.assignee) &&
-                          !i.isDone &&
-                          /^support/i.test(i.workType)
-                      )
-                    )
-                  )
-                }
-                className="text-left p-4 bg-jira-bg rounded-lg border border-jira-border/50 hover:border-jira-amber/50 hover:shadow-sm transition"
-              >
-                <p className="text-xs uppercase text-jira-text-muted font-bold">Supported Load</p>
-                <p className="text-2xl font-bold text-jira-amber mt-1">{qaScopeTotals.supported} hrs</p>
-                <p className="text-[11px] text-jira-text-light mt-1">Open support-type work</p>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  open(
-                    "Available Capacity",
-                    `Work you can still assign across ${qaVisibleMembers.length} members`,
-                    qaVisibleMembers.flatMap((m) =>
-                      issues.filter(
-                        (i) =>
-                          new Set([m.name, ...(m.aliasNames ?? [])]).has(i.assignee) &&
-                          !i.isDone
-                      )
-                    )
-                  )
-                }
-                className="text-left p-4 bg-jira-bg rounded-lg border border-jira-border/50 hover:border-jira-green/50 hover:shadow-sm transition"
-              >
-                <p className="text-xs uppercase text-jira-text-muted font-bold">Available</p>
-                <p className="text-2xl font-bold text-jira-green mt-1">{qaScopeTotals.available} hrs</p>
-                <p className="text-[11px] text-jira-text-light mt-1">Capacity minus load</p>
-              </button>
-            </div>
-
+          <section className="space-y-4 rounded-xl border border-jira-border bg-white p-5">
+            <h2 className="text-lg font-bold">QA Team Capacity &amp; Workload</h2>
+            <TabFilters title="QA Capacity" keys={["pod", "quarter", "sprintStatus", "sprint", "developer"]}
+              labels={{ developer: "QA Members" }}
+              value={capacityFilters}
+              options={{
+                pod: [{ id: "all", name: "All pods" }, ...capacityPods],
+                quarter: [{ id: "all", name: "All quarters / PIs" }, ...capacityQuarters.map((id) => ({ id, name: id }))],
+                sprintStatus: [
+                  { id: "all", name: "Any Sprint Status" },
+                  { id: "open", name: "Open Sprints" },
+                  { id: "closed", name: "Closed Sprints" },
+                ],
+                sprint: [{ id: "all", name: "All sprints" }, ...capacitySprints.map((id) => ({ id, name: sprintLabel(id) }))],
+                developer: [{ id: "all", name: "All members" }, ...qaRoster.map(({ name }) => ({ id: name, name }))],
+              }}
+              onChange={(key, value) => {
+                setModal(null);
+                setCapacityFilters((previous) => {
+                  if (key === "sprintStatus" && (value === "all" || value === "open" || value === "closed")) {
+                    return { ...previous, sprintStatus: value, sprint: ["all"] };
+                  }
+                  if (!Array.isArray(value)) return previous;
+                  if (key === "pod") return { ...previous, pod: value, quarter: ["all"], sprint: ["all"] };
+                  if (key === "quarter") return { ...previous, quarter: value, sprint: ["all"] };
+                  if (key === "sprint" || key === "developer") return { ...previous, [key]: value };
+                  return previous;
+                });
+              }}
+              onReset={() => { setCapacityFilters(QA_FILTER_DEFAULTS); setModal(null); }}
+            />
+            <p className="text-xs text-slate-600">
+              Weekly allocation is 40 hours per member. Hours left = 40 − logged hours, with a minimum of zero.
+              Logged hours are Jira totals on the items in view and can include work outside the selected sprint.
+              Use the assigned work and estimates to check whether someone can take on more work.
+            </p>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
-                <thead className="bg-jira-bg text-jira-text-muted text-xs uppercase border-b border-jira-border font-semibold">
-                  <tr>
-                    <th className="px-4 py-2.5">Member</th>
-                    <th className="px-4 py-2.5">Teams</th>
-                    <th className="px-4 py-2.5 text-center">Assigned</th>
-                    <th className="px-4 py-2.5 text-center">Allocated</th>
-                    <th className="px-4 py-2.5 text-center">Supported</th>
-                    <th className="px-4 py-2.5 text-center">Available</th>
-                    <th className="px-4 py-2.5 text-center">Jira Test Issues</th>
-                    <th className="px-4 py-2.5 text-center">Zephyr Execs</th>
-                    <th className="px-4 py-2.5">Load</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-jira-border/60">
-                  {qaCapacity.members.length === 0 && (
-                    <tr>
-                      <td colSpan={9} className="px-4 py-6 text-center text-xs text-jira-text-muted">
-                        No workload rows to show — see the note below the table.
-                      </td>
-                    </tr>
-                  )}
-                  {qaVisibleMembers.map((m) => (
-                    <tr
-                      key={m.name}
-                      onClick={() => openMember(m)}
-                      className="transition-colors cursor-pointer hover:bg-jira-bg"
-                    >
-                      <td className="px-4 py-3 font-semibold text-xs">{m.name}</td>
-                      <td className="px-4 py-3 text-xs text-jira-text-muted">
-                        {m.podNames.join(", ") || m.podKeys.join(", ") || "—"}
-                      </td>
-                      <td className="px-4 py-3 text-center text-xs font-semibold">{sliced(m).assigned}</td>
-                      <td className="px-4 py-3 text-center text-xs">{sliced(m).allocated} hrs</td>
-                      <td className="px-4 py-3 text-center text-xs">{sliced(m).supported} hrs</td>
-                      <td className="px-4 py-3 text-center text-xs font-bold text-jira-green">
-                        {sliced(m).available} hrs
-                      </td>
-                      <td className="px-4 py-3 text-center text-xs">
-                        {sliced(m).tests}
-                        {sliced(m).openTests < sliced(m).tests && (
-                          <span className="text-[10px] text-jira-text-light ml-1">
-                            ({sliced(m).tests - sliced(m).openTests} done)
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-center text-[11px] text-jira-text-muted whitespace-nowrap">
-                        {zephyr?.available ? m.executions ?? "—" : zephyr?.message?.slice(0, 40) ?? "—"}
-                        {!zephyr && "—"}
-                      </td>
-                      <td className="px-4 py-3 min-w-[130px]">
-                        <div className="flex items-center gap-2">
-                          <div className="flex-1 h-2 bg-jira-border/40 rounded-full overflow-hidden">
-                            <div
-                              className={`h-2 ${loadColor(memberUtilisation(m))} rounded-full`}
-                              style={{ width: `${Math.min(memberUtilisation(m), 100)}%` }}
-                            />
-                          </div>
-                          <span className="text-[11px] font-bold text-jira-text-muted w-8 text-right">
-                            {memberUtilisation(m)}%
-                          </span>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                <thead className="bg-slate-50"><tr>
+                  {["QA member", "Assigned", "Completed", "Stories", "Subtasks", "Bugs", "Jira tests", "Original estimates (h)", "Weekly allocation (h)", "Logged (h)", "Hours left"].map((label) =>
+                    <th key={label} scope="col" className="px-3 py-2">{label}</th>)}
+                </tr></thead>
+                <tbody className="divide-y divide-slate-200">
+                  {capacityRows.map((row) => {
+                    const showWork = () => open(`QA Workload · ${row.name}`,
+                      `${row.work.length} assigned · ${row.complete} completed · ${row.stories} stories · ${row.subtasks} subtasks · ${row.bugs} bugs · ${row.tests} Jira tests · ${displayHours(row.logged)} logged hours`,
+                      row.work);
+                    return <tr key={row.name} onClick={showWork} className="cursor-pointer hover:bg-slate-50">
+                      <th scope="row" className="px-3 py-2 font-medium">
+                        <button type="button" className="text-jira-blue hover:underline"
+                          onClick={(event) => { event.stopPropagation(); showWork(); }}>{row.name}</button>
+                      </th>
+                      {[row.work.length, row.complete, row.stories, row.subtasks, row.bugs, row.tests,
+                        displayHours(row.estimated), allocatedHours, displayHours(row.logged), displayHours(row.available)]
+                        .map((value, index) => <td key={index} className="px-3 py-2 tabular-nums">{value}</td>)}
+                    </tr>;
+                  })}
+                  {!capacityRows.length && <tr><td colSpan={11} className="px-3 py-4">No QA members match these filters.</td></tr>}
                 </tbody>
               </table>
             </div>
-            </>}
-            {qaCapacity.members.length === 0 && (
-              <div className="mt-4 rounded-md border border-jira-amber/40 bg-jira-amber/10 px-4 py-3">
-                <p className="text-xs font-bold text-jira-text">
-                  No Jira issues matched the configured QA roster.
-                </p>
-                <p className="text-[11px] text-jira-text-muted mt-1">
-                  Check that <code className="font-mono break-all">JIRA_QA_MEMBERS</code> is deployed to the
-                  currently running app version (Forge variables are baked in at deploy time —
-                  re-run <code className="font-mono">forge deploy</code> after{" "}
-                  <code className="font-mono">forge variables set</code>), and that the names
-                  match Jira display names for these members.
-                </p>
-              </div>
-            )}
-          </div>
+          </section>
         </>
       )}
 

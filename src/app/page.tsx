@@ -514,7 +514,8 @@ export default function DashboardPage() {
           {activeTab === "quality" && dashboardData && (
             <QualityTab
               qaCapacity={dashboardData.qaCapacity}
-              qaRosterConfigured={feed?.config?.qaMembers?.length ?? 0}
+              testIssueTypes={feed?.config?.qaTestIssueTypes}
+              subtaskDoneStatuses={feed?.config?.subtaskDoneStatuses}
               zephyr={dashboardData.zephyr}
               zephyrLoading={zephyrLoading}
               issues={dashboardData.issueList}

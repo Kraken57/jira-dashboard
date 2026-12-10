@@ -1945,6 +1945,7 @@ async function fetchAndStoreFeed(): Promise<FeedEnvelope> {
       dueDate: item.dueDate || "",
       isDone: isDoneStatus(item.status),
       originalEstimateHours: Math.round((item.originalEstimateSeconds || 0) / 360) / 10,
+      loggedEffortHours: (item.timeSpentSeconds || 0) / 3600,
     };
   });
   const qaDefects = mapQaDefects(defectIssues);

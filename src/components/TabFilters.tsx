@@ -181,6 +181,7 @@ function MultiSelect({
 interface TabFiltersProps {
   keys: FilterKey[];
   title?: string;
+  labels?: Partial<Record<FilterKey, string>>;
   value: FilterState;
   options: Partial<Record<FilterKey, FilterOption[]>>;
   onChange: (key: FilterKey, value: FilterValue) => void;
@@ -191,6 +192,7 @@ interface TabFiltersProps {
 export function TabFilters({
   keys,
   title,
+  labels,
   value,
   options,
   onChange,
@@ -225,14 +227,14 @@ export function TabFilters({
           <div key={key} className="flex-1 min-w-[160px]">
             {key === "pod" || key === "quarter" || key === "sprint" || key === "developer" ? (
               <MultiSelect
-                label={LABELS[key]}
+                label={labels?.[key] ?? LABELS[key]}
                 items={options[key] || []}
                 value={value[key] as string[]}
                 onChange={(ids) => onChange(key, ids)}
               />
             ) : (
               <Select
-                label={LABELS[key]}
+                label={labels?.[key] ?? LABELS[key]}
                 items={options[key] || []}
                 value={value[key] as string}
                 onChange={(id) => onChange(key, id)}

@@ -956,6 +956,7 @@ async function fetchLiveFeed(): Promise<RawFeedPayload> {
     dueDate: item.dueDate || "",
     isDone: doneStatuses.has(item.status),
     originalEstimateHours: Math.round((item.originalEstimateSeconds || 0) / 360) / 10,
+    loggedEffortHours: (item.timeSpentSeconds || 0) / 3600,
   }));
   const qaDefects = mapDefects(defectFeed.items);
   console.info("[JIRA_FETCH] Feed assembly completed", {
