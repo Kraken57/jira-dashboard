@@ -484,7 +484,25 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
   const isSubtask = (type: string) => /^sub[ -]?task$/i.test(type);
   const isTestItem = (type: string) => testIssueTypes.some((testType) => testType.toLowerCase() === type.toLowerCase());
   const isCanceledWork = (status: string) => /^cancell?ed$/i.test(status.trim());
-  const allocatedHours = 8 * 5;
+  const capacityNamesInScope = capacityNames.filter((name) =>
+    matchesCapacitySprint(name) && includes(capacityFilters.sprint, sprintGroup(name)));
+  const weekdays = new Set<number>();
+  const dayMs = 86_400_000;
+  let hasMissingDates = !capacityNamesInScope.length;
+  for (const name of capacityNamesInScope) {
+    const meta = sprintMeta[name];
+    const start = Date.parse(meta?.startDate ?? "");
+    const end = Date.parse(meta?.endDate ?? "");
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+      hasMissingDates = true;
+      continue;
+    }
+    for (let day = Math.floor(start / dayMs) * dayMs; day < end; day += dayMs) {
+      const weekday = new Date(day).getUTCDay();
+      if (weekday >= 1 && weekday <= 5) weekdays.add(day);
+    }
+  }
+  const allocatedHours = scopedCapacity ? (hasMissingDates ? null : weekdays.size * 8) : 40;
   const displayHours = (value: number | null) => value === null ? "N/A" : Number(value.toFixed(1));
   const capacityWork = new Map<string, IssueRow>();
   for (const issue of qaDefects) {
@@ -521,7 +539,7 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
       : work.reduce((sum, issue) => sum + (issue.loggedEffortHours ?? 0), 0);
     const estimated = work.reduce((sum, issue) => sum + (issue.originalEstimateHours ?? 0), 0);
     return { name: member.name, work, complete, stories, subtasks, bugs, tests, logged, estimated,
-      available: logged === null ? null : Math.max(0, allocatedHours - logged) };
+      hoursLeft: logged === null ? null : estimated - logged };
   }).sort((a, b) => a.name.localeCompare(b.name));
 
   return (
@@ -1023,14 +1041,16 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
               onReset={() => { setCapacityFilters(QA_FILTER_DEFAULTS); setModal(null); }}
             />
             <p className="text-xs text-slate-600">
-              Weekly allocation is 40 hours per member. Hours left = 40 − logged hours, with a minimum of zero.
-              Logged hours are Jira totals on the items in view and can include work outside the selected sprint.
-              Use the assigned work and estimates to check whether someone can take on more work.
+              {scopedCapacity
+                ? "Sprint allocation is 8 hours per weekday across the selected Jira sprint dates. Overlapping days count once."
+                : "The weekly allocation baseline is 40 hours per member."}
+              {" "}Hours left = original estimates − logged hours. A negative number means the estimate was exceeded.
+              Logged hours are Jira totals on the selected items and may include time outside the sprint.
             </p>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="bg-slate-50"><tr>
-                  {["QA member", "Assigned", "Completed", "Stories", "Subtasks", "Bugs", "Jira tests", "Original estimates (h)", "Weekly allocation (h)", "Logged (h)", "Hours left"].map((label) =>
+                  {["QA member", "Assigned", "Completed", "Stories", "Subtasks", "Bugs", "Jira tests", "Original estimates (h)", scopedCapacity ? "Sprint allocation (h)" : "Weekly allocation (h)", "Logged (h)", "Hours left"].map((label) =>
                     <th key={label} scope="col" className="px-3 py-2">{label}</th>)}
                 </tr></thead>
                 <tbody className="divide-y divide-slate-200">
@@ -1044,7 +1064,7 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
                           onClick={(event) => { event.stopPropagation(); showWork(); }}>{row.name}</button>
                       </th>
                       {[row.work.length, row.complete, row.stories, row.subtasks, row.bugs, row.tests,
-                        displayHours(row.estimated), allocatedHours, displayHours(row.logged), displayHours(row.available)]
+                        displayHours(row.estimated), displayHours(allocatedHours), displayHours(row.logged), displayHours(row.hoursLeft)]
                         .map((value, index) => <td key={index} className="px-3 py-2 tabular-nums">{value}</td>)}
                     </tr>;
                   })}
