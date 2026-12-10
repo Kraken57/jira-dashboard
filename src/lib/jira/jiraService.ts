@@ -726,7 +726,7 @@ async function fetchZephyrExecutions(jiraItems: JiraWorkItem[] = []): Promise<Ze
         statusCategory: statusCategory(status),
         assignedTo: personName(assignedTo) || jiraUserNames[personAccountId(assignedTo)] || personAccountId(assignedTo) || "Unassigned",
         executedBy: personName(executedBy) || jiraUserNames[personAccountId(executedBy)] || personAccountId(executedBy) || "Unrecorded",
-        executedOn: String(pick(execution, ["executedOn", "actualEndDate", "updatedOn", "createdOn"]) || "") || undefined,
+        executedOn: String(pick(execution, ["executedOn", "actualEndDate"]) || "") || undefined,
         cycle: String(pick(cycle, ["name", "key"]) || pick(execution, ["cycleName", "testCycleName"]) || ""),
       };
       const list = executionByCase.get(testCaseKey) || [];

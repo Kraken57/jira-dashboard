@@ -67,6 +67,7 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
   // QA tab owns its filters: an in-tab pod filter independent from the shared
   // pod/quarter/sprint bar (which is hidden on this tab).
   const [qaPod, setQaPod] = useState("all");
+  const [capacitySprint, setCapacitySprint] = useState("all");
   const [qaMember, setQaMember] = useState("all");
   const [defectFilters, setDefectFilters] = useState(QA_FILTER_DEFAULTS);
   const [defectReporterSearch, setDefectReporterSearch] = useState("");
@@ -79,7 +80,7 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
   type DefectPodFields = Pick<IssueRow, "podName" | "podKey" | "projectName" | "projectKey">;
   const defectPodKey = (issue: DefectPodFields) => issue.podName || issue.podKey || issue.projectName || issue.projectKey || "UNKNOWN";
   const defectPods = Array.from(
-    new Map(qaDefects.map((issue) => {
+    new Map([...qualityItems, ...qaDefects].map((issue) => {
       const key = defectPodKey(issue);
       return [key, { key, name: issue.podName || issue.projectName || issue.podKey || issue.projectKey || key }] as const;
     })).values()
@@ -89,6 +90,8 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
   }), [qualityItems, sprintMeta]);
   const includes = (selected: string[], value: string) => selected.includes("all") || selected.includes(value);
   const sprintNames = (issue: IssueRow) => issue.sprint === "Backlog" ? [] : issue.sprint.split(", ");
+  const sprintGroup = (name: string) => aliases.get(name) ?? name;
+  const sprintLabel = (name: string) => name.includes("::") ? `${name.split("::")[2] || ""} · ${name.split("::")[0]}` : name;
   const quarterOf = (name: string) => (aliases.get(name) ?? name).split("::")[2] ?? "";
   const matchesLifecycle = (name: string) => defectFilters.sprintStatus === "all" ||
     sprintLifecycle(sprintMeta[name]) === defectFilters.sprintStatus;
@@ -96,12 +99,12 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
   const inDefectScope = (names: string[]) => {
     if (defectFilters.quarter.includes("all") && defectFilters.sprint.includes("all") && defectFilters.sprintStatus === "all") return true;
     return names.some((name) => matchesLifecycle(name) && includes(defectFilters.quarter, quarterOf(name)) &&
-      includes(defectFilters.sprint, name));
+      includes(defectFilters.sprint, sprintGroup(name)));
   };
-  const podSprintNames = [...new Set(qaDefects.filter(matchesPod).flatMap(sprintNames))];
+  const podSprintNames = [...new Set([...qualityItems.filter(matchesPod).flatMap((item) => item.sprints), ...qaDefects.filter(matchesPod).flatMap(sprintNames)])];
   const defectQuarters = [...new Set(podSprintNames.map(quarterOf).filter(Boolean))].sort().reverse();
-  const defectSprints = podSprintNames.filter((name) => matchesLifecycle(name) &&
-    includes(defectFilters.quarter, quarterOf(name))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const defectSprints = [...new Set(podSprintNames.filter((name) => matchesLifecycle(name) &&
+    includes(defectFilters.quarter, quarterOf(name))).map(sprintGroup))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const allReporterNames = Array.from(new Set(qaDefects.map((issue) => issue.reporter || "Unassigned")))
     .sort((a, b) => a.localeCompare(b));
   const scopeAdditionalDefects = (rows?: IssueRow[]) => rows?.filter((issue) =>
@@ -238,6 +241,8 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
   })();
   const selectedZephyrScope = zephyrScopeOptions.find((option) => option.value === zephyrScope);
   const quarterFromZephyrSprint = (sprint: string) => {
+    const canonicalQuarter = quarterOf(sprint);
+    if (canonicalQuarter) return canonicalQuarter;
     const pi = sprint.match(/CY(\d{2})\s*PI\.?\s*(\d)/i);
     if (pi) return `CY${pi[1]} PI.${Number(pi[2])}`;
     const yearQuarter = sprint.match(/(\d{4})\s*-?\s*Q\s*([1-4])/i);
@@ -251,16 +256,17 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
       selectedZephyrScope.projectKeys.some((key) => testCase.projectKey.toLowerCase() === key.toLowerCase())
     ));
   });
-  const quarterOptions = Array.from(new Set(scopeCasesForZephyrFilters.flatMap((testCase) => testCase.sprints ?? []).map(quarterFromZephyrSprint)))
-    .sort((a, b) => {
-      if (a === "Other / unclassified") return 1;
-      if (b === "Other / unclassified") return -1;
-      const [, ay = "0", aq = "0"] = a.match(/^CY(\d{2}) PI\.(\d+)$/) ?? [];
-      const [, by = "0", bq = "0"] = b.match(/^CY(\d{2}) PI\.(\d+)$/) ?? [];
-      return Number(ay) - Number(by) || Number(aq) - Number(bq);
-    });
-  const quarterScopedZephyrCases = scopeCasesForZephyrFilters.filter((testCase) => zephyrQuarter === "all" || (testCase.sprints ?? []).some((sprint) => quarterFromZephyrSprint(sprint) === zephyrQuarter));
-  const zephyrSprintOptions = Array.from(new Set(quarterScopedZephyrCases.flatMap((testCase) => testCase.sprints ?? []))).sort((a, b) => a.localeCompare(b));
+  const zephyrSourceSprints = [...new Set([
+    ...qualityItems.filter((item) => zephyrScope === "all" || Boolean(selectedZephyrScope && (
+      selectedZephyrScope.podNames.includes(item.podName) ||
+      selectedZephyrScope.projectKeys.includes(item.projectKey ?? "")
+    ))).flatMap((item) => item.sprints),
+    ...scopeCasesForZephyrFilters.flatMap((testCase) => testCase.sprints),
+  ])];
+  const quarterOptions = [...new Set(zephyrSourceSprints.map(quarterFromZephyrSprint))].sort().reverse();
+  const zephyrSprintOptions = [...new Set(zephyrSourceSprints
+    .filter((name) => zephyrQuarter === "all" || quarterFromZephyrSprint(name) === zephyrQuarter)
+    .map(sprintGroup))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const qaPodOptions = Array.from(new Set([
     ...(qaCapacity?.members ?? []).flatMap((m) => m.podNames),
     ...zephyrCases.flatMap((testCase) => testCase.podNames),
@@ -294,15 +300,28 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
   // latest execution outcome. A case with no execution is counted as pending.
   const latestExecutionCategory = (testCase: (typeof zephyrCases)[number]) =>
     testCase.latestExecution?.statusCategory ?? "pending";
-  const scopedZephyrCases = zephyrCases.filter((testCase) => {
-    const scopeMatch = zephyrScope === "all" || Boolean(selectedZephyrScope && (
-      selectedZephyrScope.podNames.some((pod) => testCase.podNames.includes(pod)) ||
-      selectedZephyrScope.projectKeys.some((key) => testCase.projectKey.toLowerCase() === key.toLowerCase())
-    ));
-    const quarterMatch = zephyrQuarter === "all" || (testCase.sprints ?? []).some((sprint) => quarterFromZephyrSprint(sprint) === zephyrQuarter);
-    const sprintMatch = zephyrSprint === "all" || (zephyrSprint === "__no_sprint__" ? !(testCase.sprints?.length) : (testCase.sprints ?? []).includes(zephyrSprint));
-    const executionMatch = zephyrExecutionStatus === "all" || latestExecutionCategory(testCase) === zephyrExecutionStatus;
-    return scopeMatch && quarterMatch && sprintMatch && executionMatch;
+  const scopedZephyrCases = scopeCasesForZephyrFilters.flatMap((testCase) => {
+    const linked = testCase.sprints.filter((name) =>
+      (zephyrQuarter === "all" || quarterFromZephyrSprint(name) === zephyrQuarter) &&
+      (zephyrSprint === "all" || sprintGroup(name) === zephyrSprint));
+    if (zephyrSprint === "__no_sprint__") {
+      return !testCase.sprints.length && zephyrQuarter === "all" &&
+        (zephyrExecutionStatus === "all" || latestExecutionCategory(testCase) === zephyrExecutionStatus) ? [testCase] : [];
+    }
+    const filtered = zephyrQuarter !== "all" || zephyrSprint !== "all";
+    if (filtered && !linked.length) return [];
+    const executions = filtered ? (testCase.executions ?? []).filter((run) => {
+      const timestamp = Date.parse(run.executedOn ?? "");
+      return linked.some((name) => {
+        const meta = sprintMeta[name];
+        return timestamp >= Date.parse(meta?.startDate ?? "") && timestamp < Date.parse(meta?.endDate ?? "");
+      });
+    }) : testCase.executions;
+    const scopedCase = filtered ? {
+      ...testCase, sprints: linked, executions, executionCount: executions.length,
+      latestExecution: executions[0],
+    } : testCase;
+    return zephyrExecutionStatus === "all" || latestExecutionCategory(scopedCase) === zephyrExecutionStatus ? [scopedCase] : [];
   });
   const qaRoster = qaCapacity?.members ?? [];
   const normalizePerson = (name: string) => name.trim().toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -479,6 +498,37 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
     qaPod === "all" || member.podNames.includes(qaPod) || member.podKeys.includes(qaPod) ||
       zephyrCases.some((testCase) => (testCase.ownerName === member.name || (member.aliasNames ?? []).includes(testCase.ownerName)) && testCase.podNames.includes(qaPod))
   ).filter((member) => qaMember === "all" || member.name === qaMember || (member.aliasNames ?? []).includes(qaMember));
+  const capacityPodItems = qualityItems.filter((item) => qaPod === "all" || item.podName === qaPod || item.podKey === qaPod);
+  const capacitySourceSprints = [...new Set(capacityPodItems.flatMap((item) => item.sprints))];
+  const capacitySprintOptions = [...new Set(capacitySourceSprints.map(sprintGroup))]
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const capacityItemsByKey = new Map(qualityItems.map((item) => [item.key, item]));
+  const sprintCapacityRows = capacitySprint === "all" ? [] : qaVisibleMembers.map((member) => {
+    const names = new Set([member.name, ...(member.aliasNames ?? [])].map(normalizePerson));
+    const assigned = capacityPodItems.filter((item) => {
+      const namesOfSprints = item.sprints.length ? item.sprints : capacityItemsByKey.get(item.parentKey ?? "")?.sprints ?? [];
+      return names.has(normalizePerson(item.assignee ?? "")) && namesOfSprints.some((name) => sprintGroup(name) === capacitySprint);
+    });
+    const selectedNames = capacitySourceSprints.filter((name) => sprintGroup(name) === capacitySprint);
+    const workdays = new Set<string>();
+    for (const name of selectedNames) {
+      const meta = sprintMeta[name];
+      const start = Date.parse(meta?.startDate ?? "");
+      const end = Date.parse(meta?.endDate ?? "");
+      for (let day = Math.floor(start / 86400000) * 86400000; day < end && day < start + 90 * 86400000; day += 86400000) {
+        const date = new Date(day);
+        if (date.getUTCDay() > 0 && date.getUTCDay() < 6) workdays.add(date.toISOString().slice(0, 10));
+      }
+    }
+    return {
+      name: member.name,
+      planned: workdays.size ? workdays.size * member.capacityHours / 5 : null,
+      assigned: assigned.length,
+      estimated: assigned.reduce((sum, item) => sum + (item.originalEstimateSeconds ?? 0), 0) / 3600,
+      logged: assigned.reduce((sum, item) => sum + (item.timeSpentSeconds ?? 0), 0) / 3600,
+      missing: assigned.filter((item) => !(item.originalEstimateSeconds ?? 0)).length,
+    };
+  });
   const qaScopeTotals = qaVisibleMembers.reduce((totals, member) => {
     const slice = sliced(member);
     totals.capacity += member.capacityHours;
@@ -548,7 +598,7 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
                 { id: "open", name: "Open Sprints" },
                 { id: "closed", name: "Closed Sprints" },
               ],
-              sprint: [{ id: "all", name: "All sprints" }, ...defectSprints.map((id) => ({ id, name: id }))],
+              sprint: [{ id: "all", name: "All sprints" }, ...defectSprints.map((id) => ({ id, name: sprintLabel(id) }))],
             }}
             onChange={(key, value) => {
               setModal(null);
@@ -684,7 +734,7 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
                 <p className="mt-1 text-sm text-slate-500">Explore execution progress by pod and sprint. Select a metric or table row to inspect its cases.</p>
               </div>
               <span className="rounded-full bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700">
-                {scopedZephyrCases.length} matching cases · {scopedZephyrCases.reduce((total, testCase) => total + testCase.executionCount, 0)} runs
+                {scopedZephyrCases.length} matching cases · {scopedZephyrCases.reduce((total, testCase) => total + testCase.executionCount, 0)} runs in scope
               </span>
             </div>
             <div className="mt-4 grid items-end gap-2 sm:grid-cols-2 xl:grid-cols-5">
@@ -693,11 +743,14 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
               <select value={zephyrQuarter} onChange={(event) => { setZephyrQuarter(event.target.value); setZephyrSprint("all"); }} aria-label="Filter by quarter or program increment" className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"><option value="all">All quarters / PIs</option>{quarterOptions.map((quarter) => <option key={quarter} value={quarter}>{quarter}</option>)}</select>
               <Select label="Jira Sprint" value={zephyrSprint} onChange={setZephyrSprint} items={[
                 { id: "all", name: "All sprints" },
-                ...zephyrSprintOptions.map((sprint) => ({ id: sprint, name: sprint })),
+                ...zephyrSprintOptions.map((sprint) => ({ id: sprint, name: sprintLabel(sprint) })),
                 { id: "__no_sprint__", name: "No linked Jira sprint" },
               ]} />
               <select value={zephyrExecutionStatus} onChange={(event) => setZephyrExecutionStatus(event.target.value)} aria-label="Filter by execution status" className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"><option value="all">All execution statuses</option><option value="passed">Passed</option><option value="failed">Failed</option><option value="blocked">Blocked</option><option value="in-progress">In progress</option><option value="pending">Not run yet</option></select>
             </div>
+            {(zephyrSprint !== "all" || zephyrQuarter !== "all") && zephyrSprint !== "__no_sprint__" && (
+              <p className="mt-2 text-xs text-slate-600">Run counts include executions with a recorded date inside the linked Jira sprint window.</p>
+            )}
             <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-slate-700">Sprint coverage</span>
@@ -971,7 +1024,7 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
               <div>
                 <h2 className="text-base font-bold text-jira-text">QA Team Capacity &amp; Workload</h2>
                 <p className="text-xs text-jira-text-muted mt-0.5">
-                  {qaVisibleMembers.length} members · weekly capacity {qaScopeTotals.capacity} hrs ·{" "}
+                  {qaVisibleMembers.length} members · {capacitySprint === "all" ? `weekly capacity ${qaScopeTotals.capacity} hrs` : sprintLabel(capacitySprint)} ·{" "}
                   {zephyr?.available && typeof zephyr.testCasesTotal === "number"
                     ? `${zephyr.testCasesTotal} Zephyr test cases · `
                     : ""}
@@ -979,14 +1032,15 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
                 </p>
               </div>
               <div className="flex items-center gap-2 self-start sm:self-auto">
-                <span className="text-xs font-semibold px-3 py-1 bg-jira-blue-bg text-jira-blue rounded-full border border-jira-blue/20">
+                {capacitySprint === "all" && <span className="text-xs font-semibold px-3 py-1 bg-jira-blue-bg text-jira-blue rounded-full border border-jira-blue/20">
                   {qaScopeTotals.available} hrs available
-                </span>
+                </span>}
                 <select
                   value={qaPod}
                   onChange={(e) => {
                     const next = e.target.value;
                     setQaPod(next);
+                    setCapacitySprint("all");
                     setModal(null);
                   }}
                   className="text-xs font-semibold px-2 py-1.5 bg-white border border-jira-border rounded"
@@ -1006,6 +1060,31 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
               </div>
             </div>
 
+            <div className="mb-4 max-w-sm">
+              <Select label="QA Capacity Sprint" value={capacitySprint} onChange={setCapacitySprint} items={[
+                { id: "all", name: "Weekly overview" },
+                ...capacitySprintOptions.map((id) => ({ id, name: sprintLabel(id) })),
+              ]} />
+            </div>
+            {capacitySprint !== "all" ? (
+              <div className="overflow-x-auto">
+                <p className="mb-3 text-xs text-slate-600">Planned hours use sprint weekdays and the configured weekly capacity. Logged hours are Jira totals on assigned work items.</p>
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50"><tr>
+                    {["QA member", "Planned hours", "Assigned items", "Original estimates (h)", "Logged effort (h)", "Without estimate"].map((label) =>
+                      <th key={label} scope="col" className="px-3 py-2">{label}</th>)}
+                  </tr></thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {sprintCapacityRows.map((row) => <tr key={row.name}>
+                      <th scope="row" className="px-3 py-2 font-medium">{row.name}</th>
+                      {[row.planned, row.assigned, row.estimated, row.logged, row.missing].map((value, index) =>
+                        <td key={index} className="px-3 py-2 tabular-nums">{value === null ? "N/A" : Number(value.toFixed(1))}</td>)}
+                    </tr>)}
+                    {!sprintCapacityRows.length && <tr><td className="px-3 py-4" colSpan={6}>No QA members match this selection.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            ) : <>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-5">
               <button
                 type="button"
@@ -1161,6 +1240,7 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
                 </tbody>
               </table>
             </div>
+            </>}
             {qaCapacity.members.length === 0 && (
               <div className="mt-4 rounded-md border border-jira-amber/40 bg-jira-amber/10 px-4 py-3">
                 <p className="text-xs font-bold text-jira-text">
