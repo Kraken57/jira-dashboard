@@ -1044,7 +1044,7 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
               {scopedCapacity
                 ? "Sprint allocation is 8 hours per weekday across the selected Jira sprint dates. Overlapping days count once."
                 : "The weekly allocation baseline is 40 hours per member."}
-              {" "}Hours left = original estimates − logged hours. A negative number means the estimate was exceeded.
+              {" "}Hours left = original estimates − logged hours. “Over estimate” means logged hours exceeded the original estimates.
               Logged hours are Jira totals on the selected items and may include time outside the sprint.
             </p>
             <div className="overflow-x-auto">
@@ -1064,7 +1064,8 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
                           onClick={(event) => { event.stopPropagation(); showWork(); }}>{row.name}</button>
                       </th>
                       {[row.work.length, row.complete, row.stories, row.subtasks, row.bugs, row.tests,
-                        displayHours(row.estimated), displayHours(allocatedHours), displayHours(row.logged), displayHours(row.hoursLeft)]
+                        displayHours(row.estimated), displayHours(allocatedHours), displayHours(row.logged),
+                        row.hoursLeft !== null && row.hoursLeft < 0 ? "Over estimate" : displayHours(row.hoursLeft)]
                         .map((value, index) => <td key={index} className="px-3 py-2 tabular-nums">{value}</td>)}
                     </tr>;
                   })}
