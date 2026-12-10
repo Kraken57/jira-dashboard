@@ -74,6 +74,7 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
   const [selectedZephyrMember, setSelectedZephyrMember] = useState<string | null>(null);
   const [zephyrScope, setZephyrScope] = useState("all");
   const [zephyrQuarter, setZephyrQuarter] = useState("all");
+  const [zephyrSprintStatus, setZephyrSprintStatus] = useState<FilterState["sprintStatus"]>("all");
   const [zephyrSprint, setZephyrSprint] = useState("all");
   const [zephyrExecutionStatus, setZephyrExecutionStatus] = useState("all");
 
@@ -102,7 +103,7 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
       includes(defectFilters.sprint, sprintGroup(name)));
   };
   const podSprintNames = [...new Set([...qualityItems.filter(matchesPod).flatMap((item) => item.sprints), ...qaDefects.filter(matchesPod).flatMap(sprintNames)])];
-  const defectQuarters = [...new Set(podSprintNames.map(quarterOf).filter(Boolean))].sort().reverse();
+  const defectQuarters = [...new Set(podSprintNames.map(quarterOf).filter((quarter) => quarter && quarter.toLowerCase() !== "all"))].sort().reverse();
   const defectSprints = [...new Set(podSprintNames.filter((name) => matchesLifecycle(name) &&
     includes(defectFilters.quarter, quarterOf(name))).map(sprintGroup))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const allReporterNames = Array.from(new Set(qaDefects.map((issue) => issue.reporter || "Unassigned")))
@@ -264,8 +265,11 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
     ...scopeCasesForZephyrFilters.flatMap((testCase) => testCase.sprints),
   ])];
   const quarterOptions = [...new Set(zephyrSourceSprints.map(quarterFromZephyrSprint))].sort().reverse();
+  const matchesZephyrLifecycle = (name: string) => zephyrSprintStatus === "all" ||
+    sprintLifecycle(sprintMeta[name]) === zephyrSprintStatus;
   const zephyrSprintOptions = [...new Set(zephyrSourceSprints
-    .filter((name) => zephyrQuarter === "all" || quarterFromZephyrSprint(name) === zephyrQuarter)
+    .filter((name) => matchesZephyrLifecycle(name) &&
+      (zephyrQuarter === "all" || quarterFromZephyrSprint(name) === zephyrQuarter))
     .map(sprintGroup))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const qaPodOptions = Array.from(new Set([
     ...(qaCapacity?.members ?? []).flatMap((m) => m.podNames),
@@ -302,13 +306,14 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
     testCase.latestExecution?.statusCategory ?? "pending";
   const scopedZephyrCases = scopeCasesForZephyrFilters.flatMap((testCase) => {
     const linked = testCase.sprints.filter((name) =>
+      matchesZephyrLifecycle(name) &&
       (zephyrQuarter === "all" || quarterFromZephyrSprint(name) === zephyrQuarter) &&
       (zephyrSprint === "all" || sprintGroup(name) === zephyrSprint));
     if (zephyrSprint === "__no_sprint__") {
-      return !testCase.sprints.length && zephyrQuarter === "all" &&
+      return !testCase.sprints.length && zephyrQuarter === "all" && zephyrSprintStatus === "all" &&
         (zephyrExecutionStatus === "all" || latestExecutionCategory(testCase) === zephyrExecutionStatus) ? [testCase] : [];
     }
-    const filtered = zephyrQuarter !== "all" || zephyrSprint !== "all";
+    const filtered = zephyrQuarter !== "all" || zephyrSprint !== "all" || zephyrSprintStatus !== "all";
     if (filtered && !linked.length) return [];
     const executions = filtered ? (testCase.executions ?? []).filter((run) => {
       const timestamp = Date.parse(run.executedOn ?? "");
@@ -741,14 +746,27 @@ export function QualityTab({ qaCapacity, qaRosterConfigured = 0, zephyr, zephyrL
               <select value={selectedZephyrMember ?? ""} onChange={(event) => setSelectedZephyrMember(event.target.value || null)} aria-label="Search people" className="min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"><option value="">Search people</option>{zephyrPeopleOptions.map((member) => <option key={member.name} value={member.name}>{member.name}{member.podNames.length ? ` · ${member.podNames.join(", ")}` : ""}</option>)}</select>
               <select value={zephyrScope} onChange={(event) => { setZephyrScope(event.target.value); setZephyrQuarter("all"); setZephyrSprint("all"); }} aria-label="Filter by QA pod or project" className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"><option value="all">All pods</option>{zephyrScopeOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
               <select value={zephyrQuarter} onChange={(event) => { setZephyrQuarter(event.target.value); setZephyrSprint("all"); }} aria-label="Filter by quarter or program increment" className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"><option value="all">All quarters / PIs</option>{quarterOptions.map((quarter) => <option key={quarter} value={quarter}>{quarter}</option>)}</select>
+              <Select label="Sprint Status" value={zephyrSprintStatus}
+                items={[
+                  { id: "all", name: "Any Sprint Status" },
+                  { id: "open", name: "Open Sprints" },
+                  { id: "closed", name: "Closed Sprints" },
+                ]}
+                onChange={(status) => {
+                  if (status !== "all" && status !== "open" && status !== "closed") return;
+                  setZephyrSprintStatus(status);
+                  setZephyrSprint("all");
+                }}
+              />
               <Select label="Jira Sprint" value={zephyrSprint} onChange={setZephyrSprint} items={[
                 { id: "all", name: "All sprints" },
                 ...zephyrSprintOptions.map((sprint) => ({ id: sprint, name: sprintLabel(sprint) })),
-                { id: "__no_sprint__", name: "No linked Jira sprint" },
+                ...(zephyrSprintStatus === "all" && zephyrQuarter === "all"
+                  ? [{ id: "__no_sprint__", name: "No linked Jira sprint" }] : []),
               ]} />
               <select value={zephyrExecutionStatus} onChange={(event) => setZephyrExecutionStatus(event.target.value)} aria-label="Filter by execution status" className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"><option value="all">All execution statuses</option><option value="passed">Passed</option><option value="failed">Failed</option><option value="blocked">Blocked</option><option value="in-progress">In progress</option><option value="pending">Not run yet</option></select>
             </div>
-            {(zephyrSprint !== "all" || zephyrQuarter !== "all") && zephyrSprint !== "__no_sprint__" && (
+            {(zephyrSprint !== "all" || zephyrQuarter !== "all" || zephyrSprintStatus !== "all") && zephyrSprint !== "__no_sprint__" && (
               <p className="mt-2 text-xs text-slate-600">Run counts include executions with a recorded date inside the linked Jira sprint window.</p>
             )}
             <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
