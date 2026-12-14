@@ -641,6 +641,7 @@ function buildQaCapacity(items: any[]): any {
 
 /** Mirror of the frontend's ZephyrData shape (forge keeps its own copy). */
 interface ZephyrData {
+  sprintMeta?: ReturnType<typeof collectSprintMeta>;
   available: boolean;
   message?: string;
   failure?: { api: string; statusCode: number | null; message: string };
@@ -1021,6 +1022,7 @@ async function fetchZephyrExecutions(
       ...(testCase.linkedIssueIds ?? []).map((id) => linkedIdItems.get(id)?.key || ""),
     ])))
       .filter((key) => /^[A-Z][A-Z0-9_]*-\d+$/i.test(key));
+    let zephyrSprintMeta: ReturnType<typeof collectSprintMeta> = {};
     try {
       const sprintItems: any[] = Array.from(linkedIdItems.values());
       const sprintChunks = Array.from({ length: Math.ceil(sprintLookupKeys.length / 80) }, (_, index) => sprintLookupKeys.slice(index * 80, (index + 1) * 80));
@@ -1028,6 +1030,7 @@ async function fetchZephyrExecutions(
         chunk.length ? jiraClient.searchIssuesJql(`key in (${chunk.join(", ")})`, jiraFields) : []
       );
       sprintItems.push(...sprintResults.flat());
+      zephyrSprintMeta = collectSprintMeta(sprintItems, config.sprintField);
       const byKey = new Map(sprintItems.map((issue) => {
         const item = mapIssueToWorkItem(issue, config);
         return [item.key, item] as const;
@@ -1065,6 +1068,7 @@ async function fetchZephyrExecutions(
     return {
       available: true,
       cases,
+      sprintMeta: zephyrSprintMeta,
       metricsByAlias,
       testCasesTotal: cases.length,
       testExecutionsTotal: cases.reduce((total, testCase) => total + testCase.executionCount, 0),

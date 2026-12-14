@@ -229,8 +229,25 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
     return Array.from(options.values()).sort((a, b) => a.label.localeCompare(b.label));
   })();
   const selectedZephyrScope = zephyrScopeOptions.find((option) => option.value === zephyrScope);
+  const zephyrSprintMeta = useMemo(() => {
+    const merged = { ...sprintMeta };
+    for (const [name, metadata] of Object.entries(zephyr?.sprintMeta ?? {})) {
+      const existing = merged[name];
+      merged[name] = {
+        ...existing, ...metadata,
+        state: metadata.state ?? existing?.state,
+        startDate: metadata.startDate ?? existing?.startDate,
+        endDate: metadata.endDate ?? existing?.endDate,
+      };
+    }
+    return merged;
+  }, [sprintMeta, zephyr?.sprintMeta]);
+  const { aliases: zephyrAliases } = useMemo(() => commonizeSprints(qualityItems, zephyrSprintMeta, {
+    podId: "all", quarterId: "all", sprintId: "all",
+  }), [qualityItems, zephyrSprintMeta]);
+  const zephyrSprintGroup = (name: string) => zephyrAliases.get(name) ?? name;
   const quarterFromZephyrSprint = (sprint: string) => {
-    const canonicalQuarter = quarterOf(sprint);
+    const canonicalQuarter = zephyrSprintGroup(sprint).split("::")[2];
     if (canonicalQuarter) return canonicalQuarter;
     const pi = sprint.match(/CY(\d{2})\s*PI\.?\s*(\d)/i);
     if (pi) return `CY${pi[1]} PI.${Number(pi[2])}`;
@@ -254,11 +271,11 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
   ])];
   const quarterOptions = [...new Set(zephyrSourceSprints.map(quarterFromZephyrSprint))].sort().reverse();
   const matchesZephyrLifecycle = (name: string) => zephyrSprintStatus === "all" ||
-    sprintLifecycle(sprintMeta[name]) === zephyrSprintStatus;
+    sprintLifecycle(zephyrSprintMeta[name]) === zephyrSprintStatus;
   const zephyrSprintOptions = [...new Set(zephyrSourceSprints
     .filter((name) => matchesZephyrLifecycle(name) &&
       (zephyrQuarter === "all" || quarterFromZephyrSprint(name) === zephyrQuarter))
-    .map(sprintGroup))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    .map(zephyrSprintGroup))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   // Cards, filters, pod/sprint summaries, and their popups all use the same
   // latest execution outcome. A case with no execution is counted as pending.
   const latestExecutionCategory = (testCase: (typeof zephyrCases)[number]) =>
@@ -267,7 +284,7 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
     const linked = testCase.sprints.filter((name) =>
       matchesZephyrLifecycle(name) &&
       (zephyrQuarter === "all" || quarterFromZephyrSprint(name) === zephyrQuarter) &&
-      (zephyrSprint === "all" || sprintGroup(name) === zephyrSprint));
+      (zephyrSprint === "all" || zephyrSprintGroup(name) === zephyrSprint));
     if (zephyrSprint === "__no_sprint__") {
       return !testCase.sprints.length && zephyrQuarter === "all" && zephyrSprintStatus === "all" &&
         (zephyrExecutionStatus === "all" || latestExecutionCategory(testCase) === zephyrExecutionStatus) ? [testCase] : [];
@@ -277,7 +294,7 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
     const executions = filtered ? (testCase.executions ?? []).filter((run) => {
       const timestamp = Date.parse(run.executedOn ?? "");
       return linked.some((name) => {
-        const meta = sprintMeta[name];
+        const meta = zephyrSprintMeta[name];
         return timestamp >= Date.parse(meta?.startDate ?? "") && timestamp < Date.parse(meta?.endDate ?? "");
       });
     }) : testCase.executions;

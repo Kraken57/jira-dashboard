@@ -884,6 +884,7 @@ async function fetchZephyrForItems(jiraItems: JiraWorkItem[]): Promise<ZephyrDat
     const sprintFeeds = await mapWithConcurrency(lookupChunks, 4, async (chunk) =>
       chunk.length ? fetchAllLiveJiraIssues(`key in (${chunk.join(", ")})`, "Zephyr sprint mapping") : null
     );
+    zephyr.sprintMeta = Object.assign({}, ...sprintFeeds.map((feed) => feed?.sprintMeta ?? {}));
     sprintItems.push(...sprintFeeds.flatMap((feed) => feed?.items ?? []));
     const byKey = new Map(sprintItems.map((item) => [item.key, item]));
     zephyr.cases = zephyr.cases.map((testCase) => {

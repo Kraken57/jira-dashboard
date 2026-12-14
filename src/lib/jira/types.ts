@@ -206,6 +206,7 @@ export interface QaCapacityData {
 }
 
 export interface ZephyrData {
+  sprintMeta?: Record<string, SprintMeta>;
   available: boolean;
   message?: string;
   failure?: DashboardLoadFailure;
