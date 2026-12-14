@@ -106,8 +106,43 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
     includes(defectFilters.quarter, quarterOf(name))).map(sprintGroup))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const allReporterNames = Array.from(new Set(qaDefects.map((issue) => issue.reporter || "Unassigned")))
     .sort((a, b) => a.localeCompare(b));
+  const piWindowsByPod = new Map<string, Map<string, { start: number; end: number }>>();
+  const addPiWindows = (item: DefectPodFields, names: string[]) => {
+    const pod = item.podKey || defectPodKey(item);
+    for (const name of names) {
+      const quarter = quarterOf(name);
+      if (!defectQuarters.includes(quarter)) continue;
+      const meta = sprintMeta[name];
+      const start = Date.parse(meta?.startDate ?? "");
+      const end = Date.parse(meta?.endDate ?? "");
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) continue;
+      const windows = piWindowsByPod.get(pod) ?? new Map();
+      const existing = windows.get(quarter);
+      windows.set(quarter, existing
+        ? { start: Math.min(existing.start, start), end: Math.max(existing.end, end) }
+        : { start, end });
+      piWindowsByPod.set(pod, windows);
+    }
+  };
+  qualityItems.filter(matchesPod).forEach((item) => addPiWindows(item, item.sprints));
+  qaDefects.filter(matchesPod).forEach((issue) => addPiWindows(issue, sprintNames(issue)));
+  const matchesDefectPeriod = (issue: IssueRow) => {
+    const names = sprintNames(issue);
+    if (inDefectScope(names)) return true;
+    if (defectFilters.quarter.includes("all") || !defectFilters.sprint.includes("all") ||
+        defectFilters.sprintStatus !== "all" || names.some((name) => {
+          const quarter = quarterOf(name);
+          return quarter && quarter.toLowerCase() !== "all";
+        })) return false;
+
+    const created = Date.parse(issue.createdDate);
+    const windows = piWindowsByPod.get(issue.podKey || defectPodKey(issue));
+    const matchingPis = [...(windows ?? [])].filter(([, window]) =>
+      created >= window.start && created < window.end);
+    return matchingPis.length === 1 && defectFilters.quarter.includes(matchingPis[0][0]);
+  };
   const scopeAdditionalDefects = (rows?: IssueRow[]) => rows?.filter((issue) =>
-    matchesPod(issue) && inDefectScope(sprintNames(issue)) &&
+    matchesPod(issue) && matchesDefectPeriod(issue) &&
     (!defectReporterSearch.trim() || (issue.reporter || "Unassigned").toLowerCase().includes(defectReporterSearch.trim().toLowerCase()))
   );
   const uniqueIssues = (rows: IssueRow[]) => Array.from(new Map(rows.map((issue) => [issue.key, issue] as const)).values());
@@ -612,7 +647,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
         <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-5 sm:px-7">
           <div>
             <h3 className="text-sm font-bold text-slate-900">Defect metrics</h3>
-            <p className="mt-0.5 text-[11px] text-slate-500">Select any metric for its definition and matching Jira defects · uses the selected QA Defects filters</p>
+            <p className="mt-0.5 text-[11px] text-slate-500">Select any metric to inspect its Jira defects. With all sprints and any sprint status, the PI filter can use creation dates for defects without a mapped PI.</p>
           </div>
         </div>
         <div className="grid grid-cols-2 gap-2.5 border-b border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-4 sm:gap-3 sm:p-5">
