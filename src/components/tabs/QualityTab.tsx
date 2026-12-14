@@ -25,7 +25,6 @@ const EMPTY_ITEMS: JiraWorkItem[] = [];
 interface QualityTabProps {
   sprintMeta?: Record<string, SprintMeta>;
   qaCapacity?: QaCapacityData;
-  testIssueTypes?: string[];
   subtaskDoneStatuses?: string[];
   zephyr?: ZephyrData;
   zephyrLoading?: boolean;
@@ -39,7 +38,7 @@ interface QualityTabProps {
   jiraDomain?: string;
 }
 
-export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneStatuses = [], zephyr, zephyrLoading = false, issues = [], qualityItems = EMPTY_ITEMS, sprintMeta = EMPTY_SPRINT_META, doneStatuses, qaDefects = [], qaUatDefects, qaLeakageDefects, fetchedAt, jiraDomain }: QualityTabProps) {
+export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephyrLoading = false, issues = [], qualityItems = EMPTY_ITEMS, sprintMeta = EMPTY_SPRINT_META, doneStatuses, qaDefects = [], qaUatDefects, qaLeakageDefects, fetchedAt, jiraDomain }: QualityTabProps) {
   const [modal, setModal] = useState<{
     title: string;
     subtitle: string;
@@ -67,6 +66,7 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
   // QA tab owns its filters: an in-tab pod filter independent from the shared
   // pod/quarter/sprint bar (which is hidden on this tab).
   const [capacityFilters, setCapacityFilters] = useState(QA_FILTER_DEFAULTS);
+  const [capacityAdjustments, setCapacityAdjustments] = useState<Record<string, { leave?: string; snow?: string }>>({});
   const [defectFilters, setDefectFilters] = useState(QA_FILTER_DEFAULTS);
   const [defectReporterSearch, setDefectReporterSearch] = useState("");
   const [selectedZephyrMember, setSelectedZephyrMember] = useState<string | null>(null);
@@ -493,33 +493,14 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
     (capacityFilters.sprintStatus === "all" || sprintLifecycle(sprintMeta[name]) === capacityFilters.sprintStatus);
   const capacitySprints = [...new Set(capacityNames.filter(matchesCapacitySprint).map(sprintGroup))]
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  const scopedCapacity = !capacityFilters.quarter.includes("all") ||
-    capacityFilters.sprintStatus !== "all" || !capacityFilters.sprint.includes("all");
+  const capacitySprint = capacityFilters.sprint[0];
+  const hasCapacitySprint = capacitySprints.includes(capacitySprint);
   const matchesCapacity = (item: DefectPodFields, names: string[]) =>
-    capacityPodMatches(item) && (!scopedCapacity || names.some((name) =>
-      matchesCapacitySprint(name) && includes(capacityFilters.sprint, sprintGroup(name))));
+    hasCapacitySprint && capacityPodMatches(item) && names.some((name) =>
+      matchesCapacitySprint(name) && sprintGroup(name) === capacitySprint);
   const isSubtask = (type: string) => /^sub[ -]?task$/i.test(type);
-  const isTestItem = (type: string) => testIssueTypes.some((testType) => testType.toLowerCase() === type.toLowerCase());
   const isCanceledWork = (status: string) => /^cancell?ed$/i.test(status.trim());
-  const capacityNamesInScope = capacityNames.filter((name) =>
-    matchesCapacitySprint(name) && includes(capacityFilters.sprint, sprintGroup(name)));
-  const weekdays = new Set<number>();
-  const dayMs = 86_400_000;
-  let hasMissingDates = !capacityNamesInScope.length;
-  for (const name of capacityNamesInScope) {
-    const meta = sprintMeta[name];
-    const start = Date.parse(meta?.startDate ?? "");
-    const end = Date.parse(meta?.endDate ?? "");
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
-      hasMissingDates = true;
-      continue;
-    }
-    for (let day = Math.floor(start / dayMs) * dayMs; day < end; day += dayMs) {
-      const weekday = new Date(day).getUTCDay();
-      if (weekday >= 1 && weekday <= 5) weekdays.add(day);
-    }
-  }
-  const allocatedHours = scopedCapacity ? (hasMissingDates ? null : weekdays.size * 8) : 40;
+  const totalSprintCapacity = 80;
   const displayHours = (value: number | null) => value === null ? "N/A" : Number(value.toFixed(1));
   const capacityWork = new Map<string, IssueRow>();
   for (const issue of qaDefects) {
@@ -548,15 +529,12 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
     if (!capacityFilters.pod.includes("all") && !work.length &&
         !member.podKeys.some((key) => capacityFilters.pod.includes(key))) return [];
     const complete = work.filter((issue) => issue.isDone).length;
-    const stories = work.filter((issue) => /^story$/i.test(issue.workType)).length;
     const subtasks = work.filter((issue) => isSubtask(issue.workType)).length;
     const bugs = work.filter((issue) => /^(bug|defect)$/i.test(issue.workType)).length;
-    const tests = work.filter((issue) => isTestItem(issue.workType)).length;
     const logged = work.some((issue) => issue.loggedEffortHours == null) ? null
       : work.reduce((sum, issue) => sum + (issue.loggedEffortHours ?? 0), 0);
     const estimated = work.reduce((sum, issue) => sum + (issue.originalEstimateHours ?? 0), 0);
-    return { name: member.name, work, complete, stories, subtasks, bugs, tests, logged, estimated,
-      hoursLeft: logged === null ? null : estimated - logged };
+    return { name: member.name, work, complete, subtasks, bugs, logged, estimated };
   }).sort((a, b) => a.name.localeCompare(b.name));
 
   return (
@@ -1028,7 +1006,7 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
           )}
           <section className="space-y-4 rounded-xl border border-jira-border bg-white p-5">
             <h2 className="text-lg font-bold">QA Team Capacity &amp; Workload</h2>
-            <TabFilters title="QA Capacity" keys={["pod", "quarter", "sprintStatus", "sprint", "developer"]}
+            <TabFilters title="QA Capacity" keys={["pod", "quarter", "sprintStatus", "developer"]}
               labels={{ developer: "QA Members" }}
               value={capacityFilters}
               options={{
@@ -1039,7 +1017,6 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
                   { id: "open", name: "Open Sprints" },
                   { id: "closed", name: "Closed Sprints" },
                 ],
-                sprint: [{ id: "all", name: "All sprints" }, ...capacitySprints.map((id) => ({ id, name: sprintLabel(id) }))],
                 developer: [{ id: "all", name: "All members" }, ...qaRoster.map(({ name }) => ({ id: name, name }))],
               }}
               onChange={(key, value) => {
@@ -1051,45 +1028,81 @@ export function QualityTab({ qaCapacity, testIssueTypes = ["Test"], subtaskDoneS
                   if (!Array.isArray(value)) return previous;
                   if (key === "pod") return { ...previous, pod: value, quarter: ["all"], sprint: ["all"] };
                   if (key === "quarter") return { ...previous, quarter: value, sprint: ["all"] };
-                  if (key === "sprint" || key === "developer") return { ...previous, [key]: value };
+                  if (key === "developer") return { ...previous, developer: value };
                   return previous;
                 });
               }}
               onReset={() => { setCapacityFilters(QA_FILTER_DEFAULTS); setModal(null); }}
             />
+            <div className="max-w-sm">
+              <Select label="QA Capacity Sprint" value={capacitySprint}
+                items={[{ id: "all", name: "Select one sprint" }, ...capacitySprints.map((id) => ({ id, name: sprintLabel(id) }))]}
+                onChange={(id) => {
+                  setModal(null);
+                  setCapacityFilters((previous) => ({ ...previous, sprint: [id] }));
+                }}
+              />
+            </div>
             <p className="text-xs text-slate-600">
-              {scopedCapacity
-                ? "Sprint allocation is 8 hours per weekday across the selected Jira sprint dates. Overlapping days count once."
-                : "The weekly allocation baseline is 40 hours per member."}
-              {" "}Hours left = original estimates − logged hours. “Over estimate” means logged hours exceeded the original estimates.
-              Logged hours are Jira totals on the selected items and may include time outside the sprint.
+              Each sprint starts with 80 hours. Enter leave and SNOW in hours.
+              Utilization compares allocated work (Jira estimates + SNOW) with capacity (80 − leave).
+              Jira logged hours are totals on the selected work items.
             </p>
-            <div className="overflow-x-auto">
+            {hasCapacitySprint ? <div className="overflow-x-auto rounded-lg border border-slate-200">
               <table className="w-full text-left text-sm">
-                <thead className="bg-slate-50"><tr>
-                  {["QA member", "Assigned", "Completed", "Stories", "Subtasks", "Bugs", "Jira tests", "Original estimates (h)", scopedCapacity ? "Sprint allocation (h)" : "Weekly allocation (h)", "Logged (h)", "Hours left"].map((label) =>
-                    <th key={label} scope="col" className="px-3 py-2">{label}</th>)}
-                </tr></thead>
+                <thead className="bg-slate-100">
+                  <tr className="text-xs uppercase tracking-wide text-slate-600">
+                    <th colSpan={5} scope="colgroup" className="px-3 py-2">Assigned work</th>
+                    <th colSpan={3} scope="colgroup" className="border-l border-slate-200 px-3 py-2">Sprint capacity</th>
+                    <th colSpan={5} scope="colgroup" className="border-l border-slate-200 px-3 py-2">Allocation and utilization</th>
+                  </tr>
+                  <tr className="border-y border-slate-200">
+                    {["QA member", "Assigned", "Completed", "Subtasks", "Bugs", "Total Sprint Capacity (h)", "Holidays and Leave (h)", "Capacity (h)", "Allocated Work Jira (h)", "SNOW (h)", "Allocated Work (h)", "Logged Hours", "Utilization"].map((label) =>
+                      <th key={label} scope="col" className="border-l border-slate-200 px-3 py-2 first:border-l-0">{label}</th>)}
+                  </tr>
+                </thead>
                 <tbody className="divide-y divide-slate-200">
                   {capacityRows.map((row) => {
+                    const key = JSON.stringify([capacitySprint, row.name]);
+                    const adjustment = capacityAdjustments[key] ?? {};
+                    const capacity = totalSprintCapacity - Number(adjustment.leave || 0);
+                    const allocated = row.estimated + Number(adjustment.snow || 0);
+                    const difference = Math.round((allocated - capacity) * 1e8) / 1e8;
+                    const utilization = difference > 0 ? "Overutilized" : difference < 0 ? "Underutilized" : "Fully allocated";
+                    const tone = difference > 0 ? "bg-red-100 text-red-800" : difference < 0 ? "bg-orange-100 text-orange-800" : "bg-green-100 text-green-800";
+                    const editHours = (field: "leave" | "snow", label: string, max?: number) => (
+                      <input type="number" min={0} max={max} step="any" inputMode="decimal"
+                        aria-label={`${label} for ${row.name}`}
+                        value={adjustment[field] ?? ""} placeholder="0"
+                        className="w-20 rounded border border-slate-300 bg-white px-2 py-1 text-right tabular-nums"
+                        onChange={(event) => {
+                          const value = event.currentTarget.value;
+                          const hours = Number(value);
+                          if (!Number.isFinite(hours) || hours < 0 || (max !== undefined && hours > max)) return;
+                          setCapacityAdjustments((previous) => ({
+                            ...previous, [key]: { ...previous[key], [field]: value },
+                          }));
+                        }}
+                      />
+                    );
                     const showWork = () => open(`QA Workload · ${row.name}`,
-                      `${row.work.length} assigned · ${row.complete} completed · ${row.stories} stories · ${row.subtasks} subtasks · ${row.bugs} bugs · ${row.tests} Jira tests · ${displayHours(row.logged)} logged hours`,
+                      `${row.work.length} assigned · ${row.complete} completed · ${row.subtasks} subtasks · ${row.bugs} bugs · ${displayHours(row.logged)} logged hours`,
                       row.work);
-                    return <tr key={row.name} onClick={showWork} className="cursor-pointer hover:bg-slate-50">
-                      <th scope="row" className="px-3 py-2 font-medium">
-                        <button type="button" className="text-jira-blue hover:underline"
-                          onClick={(event) => { event.stopPropagation(); showWork(); }}>{row.name}</button>
+                    return <tr key={row.name} className="even:bg-slate-50">
+                      <th scope="row" className="whitespace-nowrap px-3 py-2 font-medium">
+                        <button type="button" className="text-jira-blue hover:underline" onClick={showWork}>{row.name}</button>
                       </th>
-                      {[row.work.length, row.complete, row.stories, row.subtasks, row.bugs, row.tests,
-                        displayHours(row.estimated), displayHours(allocatedHours), displayHours(row.logged),
-                        row.hoursLeft !== null && row.hoursLeft < 0 ? "Over estimate" : displayHours(row.hoursLeft)]
-                        .map((value, index) => <td key={index} className="px-3 py-2 tabular-nums">{value}</td>)}
+                      {[row.work.length, row.complete, row.subtasks, row.bugs, totalSprintCapacity,
+                        editHours("leave", "Holidays and Leave", totalSprintCapacity), displayHours(capacity),
+                        displayHours(row.estimated), editHours("snow", "SNOW"), displayHours(allocated), displayHours(row.logged),
+                        <span className={`inline-block whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${tone}`}>{utilization}</span>]
+                        .map((value, index) => <td key={index} className="border-l border-slate-200 px-3 py-2 text-right tabular-nums">{value}</td>)}
                     </tr>;
                   })}
-                  {!capacityRows.length && <tr><td colSpan={11} className="px-3 py-4">No QA members match these filters.</td></tr>}
+                  {!capacityRows.length && <tr><td colSpan={13} className="px-3 py-4">No QA members match these filters.</td></tr>}
                 </tbody>
               </table>
-            </div>
+            </div> : <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">Select one sprint to view and edit QA capacity.</p>}
           </section>
         </>
       )}
