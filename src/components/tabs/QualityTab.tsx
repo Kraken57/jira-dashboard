@@ -67,7 +67,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   // pod/quarter/sprint bar (which is hidden on this tab).
   const [capacityFilters, setCapacityFilters] = useState(QA_FILTER_DEFAULTS);
   const [capacityAdjustments, setCapacityAdjustments] = useState<Record<string, { leave?: string; snow?: string }>>({});
-  const [defectFilters, setDefectFilters] = useState(QA_FILTER_DEFAULTS);
+  const [defectFilters, setDefectFilters] = useState<Omit<FilterState, "sprintStatus"> & { sprintStatus: FilterState["sprintStatus"] | "unknown" }>(QA_FILTER_DEFAULTS);
   const [defectReporterSearch, setDefectReporterSearch] = useState("");
   const [selectedZephyrMember, setSelectedZephyrMember] = useState<string | null>(null);
   const [zephyrScope, setZephyrScope] = useState("all");
@@ -128,12 +128,19 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   qaDefects.filter(matchesPod).forEach((issue) => addPiWindows(issue, sprintNames(issue)));
   const matchesDefectPeriod = (issue: IssueRow) => {
     const names = sprintNames(issue);
+    const namesInPi = names.filter((name) => includes(defectFilters.quarter, quarterOf(name)));
+    if (defectFilters.sprintStatus === "unknown" &&
+        namesInPi.some((name) => sprintLifecycle(sprintMeta[name]) !== "unknown")) return false;
     if (inDefectScope(names)) return true;
-    if (defectFilters.quarter.includes("all") || !defectFilters.sprint.includes("all") ||
-        defectFilters.sprintStatus !== "all" || names.some((name) => {
-          const quarter = quarterOf(name);
-          return quarter && quarter.toLowerCase() !== "all";
-        })) return false;
+    if (!defectFilters.sprint.includes("all") ||
+        (defectFilters.sprintStatus !== "all" && defectFilters.sprintStatus !== "unknown")) return false;
+    if (defectFilters.quarter.includes("all")) return defectFilters.sprintStatus === "unknown";
+    if (names.some((name) => {
+      const quarter = quarterOf(name);
+      return quarter && quarter.toLowerCase() !== "all";
+    })) return false;
+    if (defectFilters.sprintStatus === "unknown" &&
+        names.some((name) => sprintLifecycle(sprintMeta[name]) !== "unknown")) return false;
 
     const created = Date.parse(issue.createdDate);
     const windows = piWindowsByPod.get(issue.podKey || defectPodKey(issue));
@@ -620,13 +627,14 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                 { id: "all", name: "Any Sprint Status" },
                 { id: "open", name: "Open Sprints" },
                 { id: "closed", name: "Closed Sprints" },
+                { id: "unknown", name: "No Sprint / Unknown Status" },
               ],
               sprint: [{ id: "all", name: "All sprints" }, ...defectSprints.map((id) => ({ id, name: sprintLabel(id) }))],
             }}
             onChange={(key, value) => {
               setModal(null);
               setDefectFilters((previous) => {
-                if (key === "sprintStatus" && (value === "all" || value === "open" || value === "closed")) {
+                if (key === "sprintStatus" && (value === "all" || value === "open" || value === "closed" || value === "unknown")) {
                   return { ...previous, sprintStatus: value, sprint: ["all"] };
                 }
                 if (!Array.isArray(value)) return previous;

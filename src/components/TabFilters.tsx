@@ -182,7 +182,7 @@ interface TabFiltersProps {
   keys: FilterKey[];
   title?: string;
   labels?: Partial<Record<FilterKey, string>>;
-  value: FilterState;
+  value: Omit<FilterState, "sprintStatus"> & { sprintStatus: FilterState["sprintStatus"] | "unknown" };
   options: Partial<Record<FilterKey, FilterOption[]>>;
   onChange: (key: FilterKey, value: FilterValue) => void;
   onReset?: () => void;
