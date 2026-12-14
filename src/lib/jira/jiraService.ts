@@ -394,7 +394,7 @@ function getFeedQueryFingerprint(): string {
     .update(`${JIRA_CONFIG.host}\n${JIRA_CONFIG.email}\n${JIRA_CONFIG.apiToken}`)
     .digest("hex");
   return createHash("sha256")
-    .update(`sprint-details-v14\n${process.env.JIRA_AHA_URL_FIELD || "customfield_10280"}\n${mainJql}\n${defectJql}\n${uatDefectJql}\n${leakageDefectJql}\n${authFingerprint}`)
+    .update(`sprint-details-v15\n${process.env.JIRA_AHA_URL_FIELD || "customfield_10280"}\n${mainJql}\n${defectJql}\n${uatDefectJql}\n${leakageDefectJql}\n${authFingerprint}`)
     .digest("hex");
 }
 
@@ -973,7 +973,12 @@ async function fetchLiveFeed(): Promise<RawFeedPayload> {
     ...(uatDefectJql ? { qaUatDefects: mapDefects(uatDefectFeed.items) } : {}),
     ...(leakageDefectJql ? { qaLeakageDefects: mapDefects(leakageDefectFeed.items) } : {}),
     queryFingerprint: getFeedQueryFingerprint(),
-    sprintMeta: live.sprintMeta,
+    sprintMeta: {
+      ...leakageDefectFeed.sprintMeta,
+      ...uatDefectFeed.sprintMeta,
+      ...defectFeed.sprintMeta,
+      ...live.sprintMeta,
+    },
     jiraBaseUrl: (JIRA_CONFIG.host || "").replace(/\/+$/, ""),
     fetchedAt: Date.now(),
     config: resolveMetricConfig(),

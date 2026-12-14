@@ -110,7 +110,9 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
     matchesPod(issue) && inDefectScope(sprintNames(issue)) &&
     (!defectReporterSearch.trim() || (issue.reporter || "Unassigned").toLowerCase().includes(defectReporterSearch.trim().toLowerCase()))
   );
-  const defectRows = scopeAdditionalDefects(qaDefects) ?? [];
+  const uniqueIssues = (rows: IssueRow[]) => Array.from(new Map(rows.map((issue) => [issue.key, issue] as const)).values());
+  const defectRows = uniqueIssues((scopeAdditionalDefects(qaDefects) ?? [])
+    .filter((issue) => /^(bug|defect)$/i.test(issue.workType)));
   const reporterNames = Array.from(new Set(defectRows.map((issue) => issue.reporter || "Unassigned")))
     .sort((a, b) => a.localeCompare(b));
   const defectColumns = defectPods.filter((pod) => includes(defectFilters.pod, pod.key));
@@ -119,10 +121,9 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   );
   const uatDefectRows = scopeAdditionalDefects(qaUatDefects);
   const leakageDefectRows = scopeAdditionalDefects(qaLeakageDefects);
-  const uniqueIssues = (rows: IssueRow[]) => Array.from(new Map(rows.map((issue) => [issue.key, issue] as const)).values());
   const isCompletedDefect = (issue: IssueRow) => issue.isDone || /^(done|accepted|released|closed|resolved|completed)$/i.test(issue.status);
   const isCancelledDefect = (issue: IssueRow) => /^(?:cancell?ed|rejected|won't do|wont do)$/i.test(issue.status);
-  const defectAnalysisRows = uniqueIssues(defectRows.filter((issue) => /^(bug|defect)$/i.test(issue.workType)));
+  const defectAnalysisRows = defectRows;
   const cancelledDefectRows = defectAnalysisRows.filter(isCancelledDefect);
   const completedDefectRows = defectAnalysisRows.filter((issue) => isCompletedDefect(issue) && !isCancelledDefect(issue));
   const openDefectRows = defectAnalysisRows.filter((issue) => !isCompletedDefect(issue) && !isCancelledDefect(issue));

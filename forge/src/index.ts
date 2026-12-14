@@ -1781,8 +1781,8 @@ function calculateKPIs(
  * is fresh enough, refreshed on demand otherwise. Values are zlib-deflated
  * and chunked because KVS caps individual values.
  */
-const FEED_META_KEY = "raw-feed-v12-meta";
-const FEED_PART_KEY = "raw-feed-v12-part-";
+const FEED_META_KEY = "raw-feed-v13-meta";
+const FEED_PART_KEY = "raw-feed-v13-part-";
 // Legacy @forge/api storage caps a single persisted value at ~128 KB raw.
 // 90 KB compressed -> ~120 KB base64, under the cap; a 930-item feed still
 // needs a single part. Raise to ~175 KB after the @forge/kvs flip (240 KiB).
@@ -1960,7 +1960,10 @@ async function fetchAndStoreFeed(): Promise<FeedEnvelope> {
     items: inheritParentContext(
       issues.map((issue: any) => mapIssueToWorkItem(issue, config))
     ),
-    sprintMeta: collectSprintMeta(issues, config.sprintField),
+    sprintMeta: collectSprintMeta(
+      [...issues, ...defectIssues, ...uatDefectIssues, ...leakageDefectIssues],
+      config.sprintField,
+    ),
     jiraBaseUrl: (process.env.JIRA_HOST || "").replace(/\/+$/, ""),
     fetchedAt: Date.now(),
     config: resolveFeedConfig(),
