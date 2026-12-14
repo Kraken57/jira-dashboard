@@ -376,7 +376,7 @@ function getZephyrFailure(errors: string[]): DashboardLoadFailure | undefined {
 function getFeedQueries() {
   const mainJql = process.env.JIRA_JQL || "project in (DTR)";
   const baseDefectJql = mainJql.replace(/\s+ORDER\s+BY[\s\S]*$/i, "").trim();
-  const defectJql = process.env.JIRA_QA_DEFECT_JQL?.trim() || `(${baseDefectJql}) AND issuetype = Bug`;
+  const defectJql = process.env.JIRA_QA_DEFECT_JQL?.trim() || `(${baseDefectJql}) AND issuetype in (Bug, Defect)`;
   const uatDefectJql = process.env.JIRA_QA_UAT_DEFECT_JQL?.trim() || "";
   const leakageDefectJql = process.env.JIRA_QA_LEAKAGE_DEFECT_JQL?.trim() || "";
   console.info("[JIRA_QUERY_AUDIT] Feed query configuration", {

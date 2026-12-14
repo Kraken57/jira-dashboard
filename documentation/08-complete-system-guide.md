@@ -121,7 +121,7 @@ JIRA_ZAPI_PROJECT_KEYS=ENTQA
 ```
 
 `JIRA_QA_DEFECT_JQL` is an optional, separate Jira REST query for the Quality tab's
-QA Defects section. When empty, it defaults to `(${JIRA_JQL}) AND issuetype = Bug`.
+QA Defects section. When empty, it defaults to `(${JIRA_JQL}) AND issuetype in (Bug, Defect)`.
 Use the saved filter's JQL from the existing QA Jira dashboard when its scope, issue
 types, or project set differs. This uses the regular Jira API token and requires issue
 and reporter visibility; it does not depend on Zephyr authentication. The defects view
@@ -1598,7 +1598,7 @@ If full Forge parity is required, port the logic from `metricsEngine.ts` into
 | `JIRA_EMAIL` | yes (local) | — | Basic auth email |
 | `JIRA_API_TOKEN` | yes (local) | — | Basic auth token |
 | `JIRA_JQL` | no | `project in (DTR)` | Issue scope |
-| `JIRA_QA_DEFECT_JQL` | no | Base JQL plus `issuetype = Bug` | QA defect population |
+| `JIRA_QA_DEFECT_JQL` | no | Base JQL plus `issuetype in (Bug, Defect)` | QA defect population |
 | `JIRA_QA_UAT_DEFECT_JQL` | no | unset | Optional UAT defect slice; unset displays N/A |
 | `JIRA_QA_LEAKAGE_DEFECT_JQL` | no | unset | Optional escaped-defect slice; unset displays N/A |
 | `JIRA_STORY_POINTS_FIELD` | no | `customfield_10031` (local) / `10078` (Forge) | Story Points field |

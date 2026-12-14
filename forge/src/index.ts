@@ -1781,8 +1781,8 @@ function calculateKPIs(
  * is fresh enough, refreshed on demand otherwise. Values are zlib-deflated
  * and chunked because KVS caps individual values.
  */
-const FEED_META_KEY = "raw-feed-v13-meta";
-const FEED_PART_KEY = "raw-feed-v13-part-";
+const FEED_META_KEY = "raw-feed-v14-meta";
+const FEED_PART_KEY = "raw-feed-v14-part-";
 // Legacy @forge/api storage caps a single persisted value at ~128 KB raw.
 // 90 KB compressed -> ~120 KB base64, under the cap; a 930-item feed still
 // needs a single part. Raise to ~175 KB after the @forge/kvs flip (240 KiB).
@@ -1910,7 +1910,7 @@ async function fetchAndStoreFeed(): Promise<FeedEnvelope> {
     config.podField,
   ];
   const baseDefectJql = config.jql.replace(/\s+ORDER\s+BY[\s\S]*$/i, "").trim();
-  const defectJql = process.env.JIRA_QA_DEFECT_JQL?.trim() || `(${baseDefectJql}) AND issuetype = Bug`;
+  const defectJql = process.env.JIRA_QA_DEFECT_JQL?.trim() || `(${baseDefectJql}) AND issuetype in (Bug, Defect)`;
   const uatDefectJql = process.env.JIRA_QA_UAT_DEFECT_JQL?.trim() || "";
   const leakageDefectJql = process.env.JIRA_QA_LEAKAGE_DEFECT_JQL?.trim() || "";
   console.info("[JIRA_FETCH] Forge feed assembly started", {
