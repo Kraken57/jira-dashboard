@@ -124,6 +124,16 @@ function sprintOrdinal(name: string): number | undefined {
   return Number.isFinite(ordinal) && ordinal >= 0 ? ordinal : undefined;
 }
 
+/** Label used by sprint filters. Keep the underlying Jira or common sprint ID. */
+export function sprintFilterLabel(id: string): string {
+  const commonLabel = id.match(/^(Sprint\s+\d+)::/i);
+  if (commonLabel) return sprintDisplayName(id);
+  const ordinal = sprintOrdinal(id);
+  if (ordinal === undefined) return sprintDisplayName(id);
+  const quarter = quarterFromSprintName(id);
+  return quarter ? `${quarter} · Sprint ${ordinal}` : `Sprint ${ordinal}`;
+}
+
 export function sprintLifecycle(meta?: SprintMeta): "open" | "closed" | "unknown" {
   if (meta?.state === "closed") return "closed";
   if (meta?.state === "active" || meta?.state === "future") return "open";
@@ -2268,7 +2278,7 @@ export function computeDashboardData(
     { id: "all", name: "All Sprints", sub: `${scopedSprintNames.length} available` },
     ...scopedSprintNames.map((name) => ({
       id: name,
-      name: sprintDisplayName(name),
+      name: sprintFilterLabel(name),
       sub: effectiveSprintMeta[name]?.startDate && effectiveSprintMeta[name]?.endDate
           ? formatSprintRange(effectiveSprintMeta[name].startDate!, effectiveSprintMeta[name].endDate!)
           : "Dates not set",

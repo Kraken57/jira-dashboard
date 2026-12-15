@@ -28,6 +28,14 @@ export interface FilterOption {
   sub?: string;
 }
 
+const filterOptionOrder = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+
+function sortFilterOptions(items: FilterOption[]) {
+  return [...items].sort((a, b) =>
+    Number(b.id === "all") - Number(a.id === "all") ||
+    filterOptionOrder.compare(a.name, b.name) || filterOptionOrder.compare(a.id, b.id));
+}
+
 const LABELS: Record<FilterKey, string> = {
   pod: "Services / Pods",
   quarter: "Quarter / PI",
@@ -63,7 +71,7 @@ export function Select({
     <div className="min-w-0" ref={ref}>
       <Dropdown
         label={label}
-        items={items}
+        items={sortFilterOptions(items)}
         value={value}
         onChange={onChange}
         open={open}
@@ -87,18 +95,21 @@ function MultiSelect({
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const [search, setSearch] = useState("");
-  const visibleItems = items.filter((item) => item.id === "all" || item.name.toLowerCase().includes(search.trim().toLowerCase()));
-  const selectedItems = items.filter((item) => value.includes(item.id));
-  const selectableIds = items.filter((item) => item.id !== "all").map((item) => item.id);
-  const allSelected = value.includes("all")
-    || (selectableIds.length > 0 && selectableIds.every((id) => value.includes(id)));
+  const orderedItems = sortFilterOptions(items);
+  const visibleItems = orderedItems.filter((item) =>
+    item.id === "all" || item.name.toLowerCase().includes(search.trim().toLowerCase()));
+  const selectableItems = orderedItems.filter((item) => item.id !== "all");
+  const selectedItems = selectableItems.filter((item) => value.includes("all") || value.includes(item.id));
+  const selectedIds = new Set(selectedItems.map((item) => item.id));
+  const allSelected = value.includes("all") ||
+    (selectableItems.length > 0 && selectedItems.length === selectableItems.length);
   const summary = allSelected
-    ? items.find((item) => item.id === "all")?.name ?? "All"
-    : value.length === 0
+    ? orderedItems.find((item) => item.id === "all")?.name ?? "All"
+    : selectedItems.length === 0
       ? "None selected"
-      : value.length === 1
-      ? selectedItems[0]?.name ?? "1 selected"
-      : `${selectedItems[0]?.name ?? value[0]} +${value.length - 1}`;
+      : selectedItems.length === 1
+        ? selectedItems[0].name
+        : `${selectedItems[0].name} +${selectedItems.length - 1}`;
 
   useEffect(() => {
     const handler = (event: MouseEvent) => {
@@ -137,10 +148,10 @@ function MultiSelect({
             </div>
             <div className="border-b border-jira-border p-2"><input aria-label={`Search ${label}`} placeholder={`Search ${label.toLowerCase()}`} value={search} onChange={(event) => setSearch(event.target.value)} className="w-full rounded border border-jira-border px-2 py-1.5 text-sm" /></div>
             <div className="max-h-64 overflow-y-auto py-1">
-              {visibleItems.length === 1 && search && <p className="px-3 py-2 text-xs text-jira-text-muted">No matching options</p>}
+              {!visibleItems.some((item) => item.id !== "all") && search && <p className="px-3 py-2 text-xs text-jira-text-muted">No matching options</p>}
               {visibleItems.map((item) => {
                 const isAll = item.id === "all";
-                const checked = isAll ? allSelected : allSelected || value.includes(item.id);
+                const checked = isAll ? allSelected : selectedIds.has(item.id);
                 return (
                   <label
                     key={item.id}
@@ -149,17 +160,18 @@ function MultiSelect({
                     <input
                       type="checkbox"
                       checked={checked}
-                      onChange={() => {
+                      ref={isAll ? (input) => {
+                        if (input) input.indeterminate = !allSelected && selectedItems.length > 0;
+                      } : undefined}
+                      onChange={(event) => {
                         if (isAll) {
-                          onChange(["all"]);
-                        } else if (allSelected) {
-                          onChange([item.id]);
-                        } else {
-                          const next = checked
-                            ? value.filter((id) => id !== item.id && id !== "all")
-                            : [...value.filter((id) => id !== "all"), item.id];
-                          onChange(selectableIds.every((id) => next.includes(id)) ? ["all"] : next);
+                          onChange(event.currentTarget.checked ? ["all"] : []);
+                          return;
                         }
+                        const next = new Set(selectedIds);
+                        if (event.currentTarget.checked) next.add(item.id);
+                        else next.delete(item.id);
+                        onChange(next.size === selectableItems.length ? ["all"] : [...next]);
                       }}
                       className="mt-0.5 accent-jira-blue"
                     />

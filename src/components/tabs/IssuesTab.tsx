@@ -214,7 +214,7 @@ export function IssuesTab({ auditItems, filters, sprintMeta = {}, jiraDomain }: 
     issues.forEach((it) => {
       if (it.workType) set.add(it.workType);
     });
-    return Array.from(set).sort((a, b) => workTypeOrder(a) - workTypeOrder(b) || a.localeCompare(b));
+    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }));
   }, [issues]);
 
   const availableStatuses = useMemo(() => {
@@ -222,7 +222,7 @@ export function IssuesTab({ auditItems, filters, sprintMeta = {}, jiraDomain }: 
     issues.forEach((it) => {
       if (it.status) set.add(it.status);
     });
-    return Array.from(set).sort();
+    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }));
   }, [issues]);
 
   // Filtered issues

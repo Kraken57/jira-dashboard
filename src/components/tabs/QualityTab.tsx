@@ -13,7 +13,7 @@ import { Select, TabFilters, type FilterState } from "@/components/TabFilters";
 import { DetailModal } from "@/components/DetailModal";
 import { JiraWorkLink } from "@/components/JiraWorkLink";
 
-import { commonizeSprints, sprintLifecycle } from "@/lib/jira/metricsEngine";
+import { commonizeSprints, sprintFilterLabel, sprintLifecycle } from "@/lib/jira/metricsEngine";
 
 const QA_FILTER_DEFAULTS: FilterState = {
   pod: ["all"], quarter: ["all"], sprint: ["all"], sprintStatus: "all",
@@ -90,7 +90,6 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   const includes = (selected: string[], value: string) => selected.includes("all") || selected.includes(value);
   const sprintNames = (issue: IssueRow) => issue.sprint === "Backlog" ? [] : issue.sprint.split(", ");
   const sprintGroup = (name: string) => aliases.get(name) ?? name;
-  const sprintLabel = (name: string) => name.includes("::") ? `${name.split("::")[2] || ""} · ${name.split("::")[0]}` : name;
   const quarterOf = (name: string) => (aliases.get(name) ?? name).split("::")[2] ?? "";
   const matchesLifecycle = (name: string) => defectFilters.sprintStatus === "all" ||
     sprintLifecycle(sprintMeta[name]) === defectFilters.sprintStatus;
@@ -312,7 +311,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
     ))).flatMap((item) => item.sprints),
     ...scopeCasesForZephyrFilters.flatMap((testCase) => testCase.sprints),
   ])];
-  const quarterOptions = [...new Set(zephyrSourceSprints.map(quarterFromZephyrSprint))].sort().reverse();
+  const quarterOptions = [...new Set(zephyrSourceSprints.map(quarterFromZephyrSprint))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const matchesZephyrLifecycle = (name: string) => zephyrSprintStatus === "all" ||
     sprintLifecycle(zephyrSprintMeta[name]) === zephyrSprintStatus;
   const zephyrSprintOptions = [...new Set(zephyrSourceSprints
@@ -629,7 +628,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                 { id: "closed", name: "Closed Sprints" },
                 { id: "unknown", name: "No Sprint / Unknown Status" },
               ],
-              sprint: [{ id: "all", name: "All sprints" }, ...defectSprints.map((id) => ({ id, name: sprintLabel(id) }))],
+              sprint: [{ id: "all", name: "All sprints" }, ...defectSprints.map((id) => ({ id, name: sprintFilterLabel(id) }))],
             }}
             onChange={(key, value) => {
               setModal(null);
@@ -786,11 +785,11 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
               />
               <Select label="Jira Sprint" value={zephyrSprint} onChange={setZephyrSprint} items={[
                 { id: "all", name: "All sprints" },
-                ...zephyrSprintOptions.map((sprint) => ({ id: sprint, name: sprintLabel(sprint) })),
+                ...zephyrSprintOptions.map((sprint) => ({ id: sprint, name: sprintFilterLabel(sprint) })),
                 ...(zephyrSprintStatus === "all" && zephyrQuarter === "all"
                   ? [{ id: "__no_sprint__", name: "No linked Jira sprint" }] : []),
               ]} />
-              <select value={zephyrExecutionStatus} onChange={(event) => setZephyrExecutionStatus(event.target.value)} aria-label="Filter by execution status" className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"><option value="all">All execution statuses</option><option value="passed">Passed</option><option value="failed">Failed</option><option value="blocked">Blocked</option><option value="in-progress">In progress</option><option value="pending">Not run yet</option></select>
+              <select value={zephyrExecutionStatus} onChange={(event) => setZephyrExecutionStatus(event.target.value)} aria-label="Filter by execution status" className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"><option value="all">All execution statuses</option><option value="blocked">Blocked</option><option value="failed">Failed</option><option value="in-progress">In progress</option><option value="pending">Not run yet</option><option value="passed">Passed</option></select>
             </div>
             {(zephyrSprint !== "all" || zephyrQuarter !== "all" || zephyrSprintStatus !== "all") && zephyrSprint !== "__no_sprint__" && (
               <p className="mt-2 text-xs text-slate-600">Run counts include executions with a recorded date inside the linked Jira sprint window.</p>
@@ -1084,7 +1083,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
             />
             <div className="max-w-sm">
               <Select label="QA Capacity Sprint" value={capacitySprint}
-                items={[{ id: "all", name: "All sprints" }, ...capacitySprints.map((id) => ({ id, name: sprintLabel(id) }))]}
+                items={[{ id: "all", name: "All sprints" }, ...capacitySprints.map((id) => ({ id, name: sprintFilterLabel(id) }))]}
                 onChange={(id) => {
                   setModal(null);
                   setCapacityFilters((previous) => ({ ...previous, sprint: [id] }));
