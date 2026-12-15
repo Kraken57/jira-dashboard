@@ -288,6 +288,7 @@ export interface TrendsData {
 }
 
 export interface IssueRow {
+  inferredSprintFrom?: string[];
   key: string;
   summary: string;
   workType: string;
@@ -391,6 +392,7 @@ export interface DashboardFilters {
 }
 
 export interface JiraWorkItem {
+  linkedWorkKeys?: string[];
   key: string;
   summary: string;
   podKey: string;

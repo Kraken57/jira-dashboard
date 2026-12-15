@@ -1,3 +1,4 @@
+import { inferDefectSprint, linkedWorkKeys } from "../../../forge/src/linkedDefectSprint";
 import { isJiraConfigured, missingJiraConfig, JIRA_CONFIG } from "./config";
 import { DashboardData, DashboardFilters, DashboardLoadFailure, JiraWorkItem, SprintMeta, ZephyrExecution, ZephyrTestCase } from "./types";
 import { computeDashboardData, resolveMetricConfig } from "./metricsEngine";
@@ -155,6 +156,7 @@ async function fetchAllLiveJiraIssues(jqlOverride?: string, queryLabel = "dashbo
         "issuetype",
         "project",
         "parent",
+        ...(/^QA /.test(queryLabel) ? ["issuelinks", "subtasks"] : []),
         "customfield_10014",
         ...(ahaUrlField ? [ahaUrlField] : []),
         "assignee",
@@ -329,6 +331,7 @@ async function fetchAllLiveJiraIssues(jqlOverride?: string, queryLabel = "dashbo
       ahaUrl: ahaUrlField && Object.prototype.hasOwnProperty.call(fields, ahaUrlField)
         ? String(fields[ahaUrlField!] ?? "").trim() : undefined,
       parentId: parentObj?.id || "",
+      linkedWorkKeys: linkedWorkKeys(fields),
       createdDate: String(fields.created || ""),
       resolutionDate: fields.resolutiondate
         ? String(fields.resolutiondate)
@@ -394,7 +397,7 @@ function getFeedQueryFingerprint(): string {
     .update(`${JIRA_CONFIG.host}\n${JIRA_CONFIG.email}\n${JIRA_CONFIG.apiToken}`)
     .digest("hex");
   return createHash("sha256")
-    .update(`sprint-details-v15\n${process.env.JIRA_AHA_URL_FIELD || "customfield_10280"}\n${mainJql}\n${defectJql}\n${uatDefectJql}\n${leakageDefectJql}\n${authFingerprint}`)
+    .update(`sprint-details-v16\n${process.env.JIRA_AHA_URL_FIELD || "customfield_10280"}\n${mainJql}\n${defectJql}\n${uatDefectJql}\n${leakageDefectJql}\n${authFingerprint}`)
     .digest("hex");
 }
 
@@ -937,28 +940,47 @@ async function fetchLiveFeed(): Promise<RawFeedPayload> {
     uatDefectJql ? fetchAllLiveJiraIssues(uatDefectJql, "QA UAT defects") : Promise.resolve({ items: [], sprintMeta: {} }),
     leakageDefectJql ? fetchAllLiveJiraIssues(leakageDefectJql, "QA leaked defects") : Promise.resolve({ items: [], sprintMeta: {} }),
   ]);
+  const defects = [...defectFeed.items, ...uatDefectFeed.items, ...leakageDefectFeed.items];
+  const issuesByKey = new Map([...live.items, ...defects].map((item) => [item.key, item]));
+  const missingKeys = [...new Set(defects.filter((item) => !item.sprints.length && /^(bug|defect)$/i.test(item.workType))
+    .flatMap((item) => item.linkedWorkKeys ?? []))].filter((key) => !issuesByKey.has(key));
+  const linkedSprintMeta: Record<string, SprintMeta> = {};
+  const chunks = Array.from({ length: Math.ceil(missingKeys.length / 80) }, (_, i) => missingKeys.slice(i * 80, i * 80 + 80));
+  await mapWithConcurrency(chunks, 4, async (keys) => {
+    try {
+      const linked = await fetchAllLiveJiraIssues(`key in (${keys.join(", ")})`, "QA linked sprint mapping");
+      for (const item of linked.items) issuesByKey.set(item.key, item);
+      Object.assign(linkedSprintMeta, linked.sprintMeta);
+    } catch (error) {
+      console.warn("[JIRA_FETCH] QA linked sprint lookup failed", error);
+    }
+  });
   const doneStatuses = new Set(resolveMetricConfig().doneStatuses);
-  const mapDefects = (items: JiraWorkItem[]) => items.map((item) => ({
-    key: item.key,
-    summary: item.summary,
-    workType: item.workType,
-    status: item.status,
-    storyPoints: item.storyPoints,
-    podKey: item.podKey,
-    podName: item.podName,
-    sprint: item.sprints.length ? item.sprints.join(", ") : "Backlog",
-    assignee: item.assignee || "Unassigned",
-    reporter: item.reporter || "Unassigned",
-    projectKey: item.projectKey,
-    projectName: item.projectName,
-    priority: item.priority || "Unspecified",
-    createdDate: item.createdDate || "",
-    resolutionDate: item.resolutionDate || undefined,
-    dueDate: item.dueDate || "",
-    isDone: doneStatuses.has(item.status),
-    originalEstimateHours: Math.round((item.originalEstimateSeconds || 0) / 360) / 10,
-    loggedEffortHours: (item.timeSpentSeconds || 0) / 3600,
-  }));
+  const mapDefects = (items: JiraWorkItem[]) => items.map((item) => {
+    const inferred = inferDefectSprint(item, item.linkedWorkKeys ?? [], issuesByKey);
+    return {
+      key: item.key,
+      summary: item.summary,
+      workType: item.workType,
+      status: item.status,
+      storyPoints: item.storyPoints,
+      podKey: item.podKey,
+      podName: item.podName,
+      sprint: item.sprints.length ? item.sprints.join(", ") : inferred?.sprint ?? "Backlog",
+      ...(inferred ? { inferredSprintFrom: inferred.subtaskKeys } : {}),
+      assignee: item.assignee || "Unassigned",
+      reporter: item.reporter || "Unassigned",
+      projectKey: item.projectKey,
+      projectName: item.projectName,
+      priority: item.priority || "Unspecified",
+      createdDate: item.createdDate || "",
+      resolutionDate: item.resolutionDate || undefined,
+      dueDate: item.dueDate || "",
+      isDone: doneStatuses.has(item.status),
+      originalEstimateHours: Math.round((item.originalEstimateSeconds || 0) / 360) / 10,
+      loggedEffortHours: (item.timeSpentSeconds || 0) / 3600,
+    };
+  });
   const qaDefects = mapDefects(defectFeed.items);
   console.info("[JIRA_FETCH] Feed assembly completed", {
     issueCount: live.items.length,
@@ -974,6 +996,7 @@ async function fetchLiveFeed(): Promise<RawFeedPayload> {
     ...(leakageDefectJql ? { qaLeakageDefects: mapDefects(leakageDefectFeed.items) } : {}),
     queryFingerprint: getFeedQueryFingerprint(),
     sprintMeta: {
+      ...linkedSprintMeta,
       ...leakageDefectFeed.sprintMeta,
       ...uatDefectFeed.sprintMeta,
       ...defectFeed.sprintMeta,

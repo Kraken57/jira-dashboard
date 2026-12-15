@@ -709,6 +709,11 @@ export function IssuesModal({
                   {!developerEffortColumns && <td className="px-4 py-2.5 text-xs whitespace-nowrap" title={issue.assignee}>{issue.assignee}</td>}
                   <td className="max-w-56 px-4 py-2.5 text-xs text-jira-text-muted">
                     <span className="block max-w-56 truncate" title={issue.sprint}>{issue.sprint}</span>
+                    {!!issue.inferredSprintFrom?.length && (
+                      <span className="text-xs text-jira-text-muted" title={issue.inferredSprintFrom.join(", ")}>
+                        Inferred from linked work
+                      </span>
+                    )}
                   </td>
                   {hasReason && (
                     <td className="px-4 py-2.5 text-xs text-jira-text-muted" title={issue.reason || "—"}>

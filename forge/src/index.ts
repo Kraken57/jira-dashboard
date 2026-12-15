@@ -1,3 +1,4 @@
+import { inferDefectSprint, linkedWorkKeys } from "./linkedDefectSprint";
 /**
  * Forge Dashboard Resolver - Custom UI global page.
  * Serves KPI data from live Jira via api.asApp().
@@ -1781,8 +1782,8 @@ function calculateKPIs(
  * is fresh enough, refreshed on demand otherwise. Values are zlib-deflated
  * and chunked because KVS caps individual values.
  */
-const FEED_META_KEY = "raw-feed-v14-meta";
-const FEED_PART_KEY = "raw-feed-v14-part-";
+const FEED_META_KEY = "raw-feed-v15-meta";
+const FEED_PART_KEY = "raw-feed-v15-part-";
 // Legacy @forge/api storage caps a single persisted value at ~128 KB raw.
 // 90 KB compressed -> ~120 KB base64, under the cap; a 930-item feed still
 // needs a single part. Raise to ~175 KB after the @forge/kvs flip (240 KiB).
@@ -1918,18 +1919,44 @@ async function fetchAndStoreFeed(): Promise<FeedEnvelope> {
     leakageQueryConfigured: Boolean(leakageDefectJql),
     zephyrProjectCount: (process.env.JIRA_ZEPHYR_PROJECT_KEYS || "").split(",").filter((key) => key.trim()).length,
   });
+  const defectFields = [...fields, "issuelinks", "subtasks"];
   const [issues, defectIssues, uatDefectIssues, leakageDefectIssues] = await Promise.all([
     jiraClient.searchIssuesJql(config.jql, fields),
-    jiraClient.searchIssuesJql(defectJql, fields),
-    uatDefectJql ? jiraClient.searchIssuesJql(uatDefectJql, fields) : Promise.resolve([]),
-    leakageDefectJql ? jiraClient.searchIssuesJql(leakageDefectJql, fields) : Promise.resolve([]),
+    jiraClient.searchIssuesJql(defectJql, defectFields),
+    uatDefectJql ? jiraClient.searchIssuesJql(uatDefectJql, defectFields) : Promise.resolve([]),
+    leakageDefectJql ? jiraClient.searchIssuesJql(leakageDefectJql, defectFields) : Promise.resolve([]),
   ]);
   await refreshSprintDetails(issues, config.sprintField, async (id) => {
     const response = await api.asApp().requestJira(route`/rest/agile/1.0/sprint/${id}`);
     return response.ok ? await response.json() as Record<string, unknown> : null;
   });
+  const defects = [...defectIssues, ...uatDefectIssues, ...leakageDefectIssues];
+  const issuesByKey = new Map([...issues, ...defects].map((issue) => {
+    const item = mapIssueToWorkItem(issue, config);
+    return [item.key, item] as const;
+  }));
+  const missingKeys = [...new Set(defects.flatMap((issue) => {
+    const item = issuesByKey.get(issue.key);
+    return item && !item.sprints.length && /^(bug|defect)$/i.test(item.workType)
+      ? linkedWorkKeys(issue.fields ?? {}) : [];
+  }))].filter((key) => !issuesByKey.has(key));
+  const linkedIssues: typeof issues = [];
+  const chunks = Array.from({ length: Math.ceil(missingKeys.length / 80) }, (_, i) => missingKeys.slice(i * 80, i * 80 + 80));
+  await mapWithConcurrency(chunks, 4, async (keys) => {
+    try {
+      const linked = await jiraClient.searchIssuesJql(`key in (${keys.join(", ")})`, ["issuetype", config.sprintField]);
+      for (const issue of linked) {
+        const item = mapIssueToWorkItem(issue, config);
+        issuesByKey.set(item.key, item);
+        linkedIssues.push(issue);
+      }
+    } catch (error) {
+      console.warn("[JIRA_FETCH] QA linked sprint lookup failed", error);
+    }
+  });
   const mapQaDefects = (source: any[]) => source.map((issue: any) => {
     const item = mapIssueToWorkItem(issue, config);
+    const inferred = inferDefectSprint(item, linkedWorkKeys(issue.fields ?? {}), issuesByKey);
     return {
       key: item.key,
       summary: item.summary,
@@ -1938,7 +1965,8 @@ async function fetchAndStoreFeed(): Promise<FeedEnvelope> {
       storyPoints: item.storyPoints,
       podKey: item.podKey,
       podName: item.podName,
-      sprint: item.sprints.length ? item.sprints.join(", ") : "Backlog",
+      sprint: item.sprints.length ? item.sprints.join(", ") : inferred?.sprint ?? "Backlog",
+      ...(inferred ? { inferredSprintFrom: inferred.subtaskKeys } : {}),
       assignee: item.assignee || "Unassigned",
       reporter: item.reporter || "Unassigned",
       projectKey: item.projectKey,
@@ -1961,7 +1989,7 @@ async function fetchAndStoreFeed(): Promise<FeedEnvelope> {
       issues.map((issue: any) => mapIssueToWorkItem(issue, config))
     ),
     sprintMeta: collectSprintMeta(
-      [...issues, ...defectIssues, ...uatDefectIssues, ...leakageDefectIssues],
+      [...issues, ...defects, ...linkedIssues],
       config.sprintField,
     ),
     jiraBaseUrl: (process.env.JIRA_HOST || "").replace(/\/+$/, ""),
