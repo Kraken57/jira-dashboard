@@ -8,6 +8,7 @@ import { JiraWorkLink } from "./JiraWorkLink";
 
 interface IssuesModalProps {
   overview?: ReactNode;
+  showSprintRemark?: boolean;
   title: string;
   subtitle?: string;
   issues: IssueRow[];
@@ -57,6 +58,7 @@ export function IssuesModal({
   insight,
   overview,
   developerEffortColumns = false,
+  showSprintRemark = false,
 }: IssuesModalProps) {
   const tableViewportRef = useRef<HTMLDivElement>(null);
   const pinnedScrollbarRef = useRef<HTMLDivElement>(null);
@@ -636,13 +638,14 @@ export function IssuesModal({
               {!developerEffortColumns && <th className="px-4 py-2.5">Assignee</th>}
               <th className="px-4 py-2.5">Sprint</th>
               {hasReason && <th className="px-4 py-2.5">Reason</th>}
+              {showSprintRemark && <th className="px-4 py-2.5">Remark</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-jira-border/60">
             {filtered.length === 0 ? (
               <tr>
                 <td
-                  colSpan={7 + (developerEffortColumns ? 2 : 0) + (!developerEffortColumns && hasHours ? 1 : 0) + (hasReason ? 1 : 0) + (hasDueDate ? 1 : 0)}
+                  colSpan={7 + (developerEffortColumns ? 2 : 0) + (!developerEffortColumns && hasHours ? 1 : 0) + (hasReason ? 1 : 0) + (hasDueDate ? 1 : 0) + (showSprintRemark ? 1 : 0)}
                   className="px-5 py-10 text-center text-jira-text-muted"
                 >
                   {hasFilters
@@ -709,15 +712,17 @@ export function IssuesModal({
                   {!developerEffortColumns && <td className="px-4 py-2.5 text-xs whitespace-nowrap" title={issue.assignee}>{issue.assignee}</td>}
                   <td className="max-w-56 px-4 py-2.5 text-xs text-jira-text-muted">
                     <span className="block max-w-56 truncate" title={issue.sprint}>{issue.sprint}</span>
-                    {!!issue.inferredSprintFrom?.length && (
-                      <span className="text-xs text-jira-text-muted" title={issue.inferredSprintFrom.join(", ")}>
-                        Inferred from linked work
-                      </span>
-                    )}
                   </td>
                   {hasReason && (
                     <td className="px-4 py-2.5 text-xs text-jira-text-muted" title={issue.reason || "—"}>
                       {issue.reason || "—"}
+                    </td>
+                  )}
+                  {showSprintRemark && (
+                    <td className="whitespace-nowrap px-4 py-2.5 text-xs text-jira-text-muted"
+                      title={issue.inferredSprintFrom?.join(", ")}>
+                      {issue.inferredSprintFrom?.length ? "Inferred from links"
+                        : !issue.sprint.trim() || issue.sprint === "Backlog" ? "No sprint" : "Jira sprint"}
                     </td>
                   )}
                 </tr>

@@ -43,6 +43,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
     title: string;
     subtitle: string;
     issues: IssueRow[];
+    showSprintRemark: boolean;
   } | null>(null);
   const [zephyrModal, setZephyrModal] = useState<{ title: string; subtitle: string; cases: NonNullable<ZephyrData["cases"]> } | null>(null);
   const [zephyrModalSearch, setZephyrModalSearch] = useState("");
@@ -202,8 +203,8 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   const defectResolutionRate = resolutionDenominator
     ? Math.round((completedDefectRows.length / resolutionDenominator) * 100)
     : null;
-  const open = (title: string, subtitle: string, list: IssueRow[]) =>
-    setModal({ title, subtitle, issues: list });
+  const open = (title: string, subtitle: string, list: IssueRow[], showSprintRemark = true) =>
+    setModal({ title, subtitle, issues: list, showSprintRemark });
 
   const resolutionScopeRows = defectAnalysisRows.filter((issue) => !isCancelledDefect(issue));
   const defectMetricCards = [
@@ -1141,7 +1142,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                     );
                     const showWork = () => open(`QA Workload · ${row.name}`,
                       `${row.work.length} assigned · ${row.complete} completed · ${row.subtasks} subtasks · ${row.bugs} bugs · ${displayHours(row.logged)} logged hours`,
-                      row.work);
+                      row.work, false);
                     return <tr key={row.name} className="even:bg-slate-50">
                       <th scope="row" className="whitespace-nowrap px-3 py-2 font-medium">
                         <button type="button" className="text-jira-blue hover:underline" onClick={showWork}>{row.name}</button>
@@ -1166,6 +1167,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
           title={modal.title}
           subtitle={modal.subtitle}
           issues={modal.issues}
+          showSprintRemark={modal.showSprintRemark}
           jiraDomain={jiraDomain}
           onClose={() => setModal(null)}
         />
