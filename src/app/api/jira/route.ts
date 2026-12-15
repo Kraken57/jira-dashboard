@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
-    const { searchParams } = new URL(request.url);
+    const { searchParams } = request.nextUrl;
 
     if (searchParams.get("zephyr") === "1") {
       const zephyr = await getZephyrData(searchParams.get("refresh") === "1");
@@ -27,6 +27,9 @@ export async function GET(request: NextRequest) {
     // window, then filter clicks never touch the network again.
     if (searchParams.get("raw") === "1") {
       const feed = await getRawFeed(searchParams.get("refresh") === "1");
+      if (!Array.isArray(feed.items)) {
+        throw new Error("The Jira raw feed is missing its items array.");
+      }
       return NextResponse.json(feed, {
         status: 200,
         headers: { "Cache-Control": "no-store, max-age=0" },
