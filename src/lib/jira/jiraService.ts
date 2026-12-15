@@ -397,7 +397,7 @@ function getFeedQueryFingerprint(): string {
     .update(`${JIRA_CONFIG.host}\n${JIRA_CONFIG.email}\n${JIRA_CONFIG.apiToken}`)
     .digest("hex");
   return createHash("sha256")
-    .update(`sprint-details-v16\n${process.env.JIRA_AHA_URL_FIELD || "customfield_10280"}\n${mainJql}\n${defectJql}\n${uatDefectJql}\n${leakageDefectJql}\n${authFingerprint}`)
+    .update(`sprint-details-v17\n${process.env.JIRA_AHA_URL_FIELD || "customfield_10280"}\n${mainJql}\n${defectJql}\n${uatDefectJql}\n${leakageDefectJql}\n${authFingerprint}`)
     .digest("hex");
 }
 
@@ -955,9 +955,16 @@ async function fetchLiveFeed(): Promise<RawFeedPayload> {
       console.warn("[JIRA_FETCH] QA linked sprint lookup failed", error);
     }
   });
+  const sprintMeta = {
+    ...linkedSprintMeta,
+    ...leakageDefectFeed.sprintMeta,
+    ...uatDefectFeed.sprintMeta,
+    ...defectFeed.sprintMeta,
+    ...live.sprintMeta,
+  };
   const doneStatuses = new Set(resolveMetricConfig().doneStatuses);
   const mapDefects = (items: JiraWorkItem[]) => items.map((item) => {
-    const inferred = inferDefectSprint(item, item.linkedWorkKeys ?? [], issuesByKey);
+    const inferred = inferDefectSprint(item, item.linkedWorkKeys ?? [], issuesByKey, sprintMeta);
     return {
       key: item.key,
       summary: item.summary,
@@ -995,13 +1002,7 @@ async function fetchLiveFeed(): Promise<RawFeedPayload> {
     ...(uatDefectJql ? { qaUatDefects: mapDefects(uatDefectFeed.items) } : {}),
     ...(leakageDefectJql ? { qaLeakageDefects: mapDefects(leakageDefectFeed.items) } : {}),
     queryFingerprint: getFeedQueryFingerprint(),
-    sprintMeta: {
-      ...linkedSprintMeta,
-      ...leakageDefectFeed.sprintMeta,
-      ...uatDefectFeed.sprintMeta,
-      ...defectFeed.sprintMeta,
-      ...live.sprintMeta,
-    },
+    sprintMeta,
     jiraBaseUrl: (JIRA_CONFIG.host || "").replace(/\/+$/, ""),
     fetchedAt: Date.now(),
     config: resolveMetricConfig(),

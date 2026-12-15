@@ -1782,8 +1782,8 @@ function calculateKPIs(
  * is fresh enough, refreshed on demand otherwise. Values are zlib-deflated
  * and chunked because KVS caps individual values.
  */
-const FEED_META_KEY = "raw-feed-v15-meta";
-const FEED_PART_KEY = "raw-feed-v15-part-";
+const FEED_META_KEY = "raw-feed-v16-meta";
+const FEED_PART_KEY = "raw-feed-v16-part-";
 // Legacy @forge/api storage caps a single persisted value at ~128 KB raw.
 // 90 KB compressed -> ~120 KB base64, under the cap; a 930-item feed still
 // needs a single part. Raise to ~175 KB after the @forge/kvs flip (240 KiB).
@@ -1954,9 +1954,10 @@ async function fetchAndStoreFeed(): Promise<FeedEnvelope> {
       console.warn("[JIRA_FETCH] QA linked sprint lookup failed", error);
     }
   });
+  const sprintMeta = collectSprintMeta([...issues, ...defects, ...linkedIssues], config.sprintField);
   const mapQaDefects = (source: any[]) => source.map((issue: any) => {
     const item = mapIssueToWorkItem(issue, config);
-    const inferred = inferDefectSprint(item, linkedWorkKeys(issue.fields ?? {}), issuesByKey);
+    const inferred = inferDefectSprint(item, linkedWorkKeys(issue.fields ?? {}), issuesByKey, sprintMeta);
     return {
       key: item.key,
       summary: item.summary,
@@ -1988,10 +1989,7 @@ async function fetchAndStoreFeed(): Promise<FeedEnvelope> {
     items: inheritParentContext(
       issues.map((issue: any) => mapIssueToWorkItem(issue, config))
     ),
-    sprintMeta: collectSprintMeta(
-      [...issues, ...defects, ...linkedIssues],
-      config.sprintField,
-    ),
+    sprintMeta,
     jiraBaseUrl: (process.env.JIRA_HOST || "").replace(/\/+$/, ""),
     fetchedAt: Date.now(),
     config: resolveFeedConfig(),
