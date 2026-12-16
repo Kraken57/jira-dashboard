@@ -177,12 +177,26 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   const uniqueIssues = (rows: IssueRow[]) => Array.from(new Map(rows.map((issue) => [issue.key, issue] as const)).values());
   const defectRows = uniqueIssues((scopeAdditionalDefects(qaDefects) ?? [])
     .filter((issue) => /^(bug|defect)$/i.test(issue.workType)));
-  const reporterNames = Array.from(new Set(defectRows.map((issue) => issue.reporter || "Unassigned")))
-    .sort((a, b) => a.localeCompare(b));
+  const qaRoster = qaCapacity?.members ?? [];
+  const normalizePerson = (name: string) => name.trim().toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const reporterByAlias = new Map<string, string>();
+  for (const member of qaRoster) {
+    for (const alias of [member.name, ...(member.aliasNames ?? [])]) {
+      const name = normalizePerson(alias);
+      if (name && !reporterByAlias.has(name)) reporterByAlias.set(name, member.name);
+    }
+  }
+  const reporterIssues = new Map<string, IssueRow[]>();
+  for (const issue of defectRows) {
+    const reporter = reporterByAlias.get(normalizePerson(issue.reporter ?? ""));
+    if (!reporter) continue;
+    const rows = reporterIssues.get(reporter) ?? [];
+    rows.push(issue);
+    reporterIssues.set(reporter, rows);
+  }
+  const reporterNames = [...reporterIssues.keys()].sort((a, b) => a.localeCompare(b));
+  const rosterDefectRows = [...reporterIssues.values()].flat();
   const defectColumns = defectPods.filter((pod) => includes(defectFilters.pod, pod.key));
-  const defectsFor = (reporter: string, podKey: string) => defectRows.filter((issue) =>
-    (issue.reporter || "Unassigned") === reporter && defectPodKey(issue) === podKey
-  );
   const uatDefectRows = scopeAdditionalDefects(qaUatDefects);
   const leakageDefectRows = scopeAdditionalDefects(qaLeakageDefects);
   const isCompletedDefect = (issue: IssueRow) => issue.isDone || /^(done|accepted|released|closed|resolved|completed)$/i.test(issue.status);
@@ -369,8 +383,6 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
     } : testCase;
     return zephyrExecutionStatus === "all" || latestExecutionCategory(scopedCase) === zephyrExecutionStatus ? [scopedCase] : [];
   });
-  const qaRoster = qaCapacity?.members ?? [];
-  const normalizePerson = (name: string) => name.trim().toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const zephyrPeopleOptions = [...qaRoster].sort((a, b) => a.name.localeCompare(b.name));
   const activeZephyrMember = qaRoster.find((member) => member.name === selectedZephyrMember) ?? null;
   const activeMemberAliases = activeZephyrMember
@@ -736,7 +748,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
               <div className="flex flex-col gap-1 border-b border-slate-200 bg-slate-50/80 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">Reported Defects by Pod</h3>
-                  <p className="mt-0.5 text-[11px] text-slate-500">Names are Jira reporters · click a count to view those defects</p>
+                  <p className="mt-0.5 text-[11px] text-slate-500">QA roster reporters only · click a count to view those defects</p>
                 </div>
                 <p className="text-[10px] text-slate-400">{fetchedAt ? `Updated ${new Date(fetchedAt).toLocaleString()}` : "Live Jira data"}</p>
               </div>
@@ -747,17 +759,20 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {reporterNames.map((reporter) => {
-                      const rowIssues = defectRows.filter((issue) => (issue.reporter || "Unassigned") === reporter);
+                      const rowIssues = reporterIssues.get(reporter) ?? [];
                       return <tr key={reporter} className="transition hover:bg-indigo-50/40">
                         <th className="sticky left-0 bg-white px-4 py-3 text-left font-semibold text-slate-800"><span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-indigo-100 to-blue-100 text-[10px] font-bold text-indigo-800">{reporter.split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase()}</span><span className="ml-2.5 align-middle">{reporter}</span></th>
                         {defectColumns.map((pod) => {
-                          const cellIssues = defectsFor(reporter, pod.key);
+                          const cellIssues = rowIssues.filter((issue) => defectPodKey(issue) === pod.key);
                           return <td key={pod.key} className="px-4 py-2 text-center"><button type="button" disabled={!cellIssues.length} onClick={() => open(`${reporter} · ${pod.name}`, `${cellIssues.length} reported defects`, cellIssues)} className={`min-w-9 rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${cellIssues.length ? "bg-indigo-50 text-indigo-700 hover:bg-indigo-100" : "text-slate-300"}`}>{cellIssues.length}</button></td>;
                         })}
                         <td className="px-4 py-2 text-center"><button type="button" onClick={() => open(`${reporter} · All Pods`, `${rowIssues.length} reported defects`, rowIssues)} className="rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800 transition hover:bg-slate-100">{rowIssues.length}</button></td>
                       </tr>;
                     })}
-                    <tr className="bg-slate-50 font-bold text-slate-800"><th className="sticky left-0 bg-slate-50 px-4 py-3 text-left">Total issues</th>{defectColumns.map((pod) => { const podRows = defectRows.filter((issue) => defectPodKey(issue) === pod.key); return <td key={pod.key} className="px-4 py-2 text-center"><button type="button" onClick={() => open(`${pod.name} · QA Defects`, `${podRows.length} defects in pod`, podRows)} className="rounded-lg px-2.5 py-1.5 text-xs font-bold hover:bg-white">{podRows.length}</button></td>; })}<td className="px-4 py-2 text-center text-xs">{defectRows.length}</td></tr>
+                    {reporterNames.length === 0 && (
+                      <tr><td colSpan={defectColumns.length + 2} className="px-4 py-4 text-slate-600">No QA roster members reported defects in this selection.</td></tr>
+                    )}
+                    <tr className="bg-slate-50 font-bold text-slate-800"><th className="sticky left-0 bg-slate-50 px-4 py-3 text-left">QA roster total</th>{defectColumns.map((pod) => { const podRows = rosterDefectRows.filter((issue) => defectPodKey(issue) === pod.key); return <td key={pod.key} className="px-4 py-2 text-center"><button type="button" onClick={() => open(`${pod.name} · QA Defects`, `${podRows.length} defects in pod`, podRows)} className="rounded-lg px-2.5 py-1.5 text-xs font-bold hover:bg-white">{podRows.length}</button></td>; })}<td className="px-4 py-2 text-center text-xs">{rosterDefectRows.length}</td></tr>
                   </tbody>
                 </table>
               </div>
