@@ -15,6 +15,9 @@ import { JiraWorkLink } from "@/components/JiraWorkLink";
 
 import { commonizeSprints, sprintFilterLabel, sprintLifecycle } from "@/lib/jira/metricsEngine";
 
+// Confirmed carryovers that should stay out of the Open QA Defects report.
+const QA_DEFECT_CARRYOVER_KEYS = new Set(["ED-960", "SRG-802"]);
+
 const QA_FILTER_DEFAULTS: FilterState = {
   pod: ["all"], quarter: ["all"], sprint: ["all"], sprintStatus: "all",
   developer: ["all"], status: "all",
@@ -170,7 +173,15 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
       created >= window.start && created < window.end);
     return matchingPis.length === 1 && defectFilters.quarter.includes(matchingPis[0][0]);
   };
-  const scopeAdditionalDefects = (rows?: IssueRow[]) => rows?.filter((issue) =>
+  const scopeAdditionalDefects = (rows?: IssueRow[]) => rows?.map((issue) => {
+    if (!QA_DEFECT_CARRYOVER_KEYS.has(issue.key)) return issue;
+    const closedSprints = sprintNames(issue).filter((name) => sprintLifecycle(sprintMeta[name]) === "closed");
+    return {
+      ...issue,
+      sprint: closedSprints.join(", ") || "Backlog",
+      inferredSprintFrom: closedSprints.length ? issue.inferredSprintFrom : undefined,
+    };
+  }).filter((issue) =>
     matchesPod(issue) && matchesDefectPeriod(issue) &&
     (!defectReporterSearch.trim() || (issue.reporter || "Unassigned").toLowerCase().includes(defectReporterSearch.trim().toLowerCase()))
   );
