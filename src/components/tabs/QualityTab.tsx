@@ -562,7 +562,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   const selectedCapacitySprints = capacitySprint === "all"
     ? capacitySprints : capacitySprints.filter((id) => id === capacitySprint);
   const selectedCapacitySprintIds = new Set(selectedCapacitySprints);
-  const canEditCapacity = selectedCapacitySprints.length > 0 && loadedCapacityKey === capacityStorageKey;
+  const canEditCapacity = loadedCapacityKey === capacityStorageKey;
   const matchesCapacity = (item: DefectPodFields, names: string[]) =>
     capacityPodMatches(item) && names.some((name) =>
       matchesCapacitySprint(name) && selectedCapacitySprintIds.has(sprintGroup(name)));
@@ -576,6 +576,21 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
     .filter((name) => sprintLifecycle(sprintMeta[name]) === "closed").map(sprintGroup));
   const hasOpenSprint = selectedSourceSprints.some((name) =>
     sprintLifecycle(sprintMeta[name]) === "open");
+  type CapacityStatus = "open" | "closed";
+  const adjustmentStatuses: CapacityStatus[] = [
+    ...(hasOpenSprint ? ["open" as const] : []),
+    ...(closedSprintIds.size ? ["closed" as const] : []),
+  ];
+  const adjustmentKey = (status: CapacityStatus, member: string) =>
+    JSON.stringify([`status:${status}`, member]);
+  // Preserve earlier sprint entries as opening totals until a status total is edited.
+  const legacyStatusBySprint = new Map<string, CapacityStatus>();
+  for (const name of Object.keys(sprintMeta)) {
+    const status = sprintLifecycle(sprintMeta[name]);
+    if (status === "unknown") continue;
+    const id = sprintGroup(name);
+    if (status === "open" || !legacyStatusBySprint.has(id)) legacyStatusBySprint.set(id, status);
+  }
   const capacitySprintCount = capacitySprint === "all"
     ? closedSprintIds.size + Number(hasOpenSprint) : selectedCapacitySprints.length;
   const baseDays = capacitySprintCount * daysPerSprint;
@@ -1126,7 +1141,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
             </div>
             <p className="text-xs text-slate-600">
               Effort is shown in days (8 hours per day). Capacity allows 10 days per closed sprint and one 10-day allowance for open sprints.
-              Expand a Leave or SNOW total to edit its sprint entries. Edits are saved in this browser. Logged days reflect Jira time on the selected work items.
+              Leave and SNOW are saved per person for Open or Closed sprints in this browser. Logged days reflect Jira time on the selected work items.
             </p>
             {capacitySaveError && <p role="alert" className="text-xs text-red-700">This browser could not save your leave and SNOW edits.</p>}
             <div className="overflow-x-auto rounded-lg border border-slate-200">
@@ -1144,12 +1159,18 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {capacityRows.map((row) => {
-                    const totals = selectedCapacitySprints.reduce((sum, sprint) => {
-                      const entry = capacityAdjustments[JSON.stringify([sprint, row.name])];
-                      sum.leave += Number(entry?.leave || 0);
-                      sum.snow += Number(entry?.snow || 0);
-                      return sum;
-                    }, { leave: 0, snow: 0 });
+                    const statusValue = (status: CapacityStatus, field: "leave" | "snow") => {
+                      const saved = capacityAdjustments[adjustmentKey(status, row.name)]?.[field];
+                      if (saved !== undefined) return saved;
+                      let total = 0;
+                      for (const [id, lifecycle] of legacyStatusBySprint) {
+                        if (lifecycle === status) total += Number(capacityAdjustments[JSON.stringify([id, row.name])]?.[field] || 0);
+                      }
+                      return total ? String(total) : "";
+                    };
+                    const totalAdjustment = (field: "leave" | "snow") =>
+                      adjustmentStatuses.reduce((sum, status) => sum + Number(statusValue(status, field) || 0), 0);
+                    const totals = { leave: totalAdjustment("leave"), snow: totalAdjustment("snow") };
                     const capacity = baseDays - totals.leave;
                     const jiraDays = row.estimated / hoursPerDay;
                     const loggedDays = row.logged === null ? null : row.logged / hoursPerDay;
@@ -1157,39 +1178,34 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                     const difference = Math.round((capacity - allocated) * 1e8) / 1e8;
                     const utilization = difference < 0 ? "Overutilized" : difference > 0 ? "Underutilized" : "Fully allocated";
                     const tone = difference < 0 ? "bg-red-100 text-red-800" : difference > 0 ? "bg-orange-100 text-orange-800" : "bg-green-100 text-green-800";
-                    const editDays = (sprint: string, field: "leave" | "snow", label: string, max?: number) => {
-                      const key = JSON.stringify([sprint, row.name]);
+                    const adjustmentCell = (field: "leave" | "snow", label: string) => {
+                      if (!canEditCapacity || !adjustmentStatuses.length) return displayDays(totals[field]);
                       return (
-                      <input type="number" min={0} max={max} step="any" inputMode="decimal"
-                        aria-label={`${label} days for ${row.name}, ${sprintFilterLabel(sprint)}`}
-                        value={capacityAdjustments[key]?.[field] ?? ""} placeholder="0"
-                        className="w-20 rounded border border-slate-300 bg-white px-2 py-1 text-right tabular-nums"
-                        onChange={(event) => {
-                          const value = event.currentTarget.value;
-                          const days = Number(value);
-                          if (!Number.isFinite(days) || days < 0 || (max !== undefined && days > max)) return;
-                          setCapacityAdjustments((previous) => ({
-                            ...previous, [key]: { ...previous[key], [field]: value },
-                          }));
-                        }}
-                      />
-                      );
-                    };
-                    const adjustmentCell = (field: "leave" | "snow", label: string, max?: number) => {
-                      if (!canEditCapacity) return displayDays(totals[field]);
-                      if (selectedCapacitySprints.length === 1) return editDays(selectedCapacitySprints[0], field, label, max);
-                      return (
-                        <details className="min-w-24 text-left">
-                          <summary className="cursor-pointer whitespace-nowrap text-jira-blue">{displayDays(totals[field])} d · Edit</summary>
-                          <div className="mt-2 space-y-2">
-                            {selectedCapacitySprints.map((sprint) => (
-                              <label key={sprint} className="flex items-center justify-between gap-2 text-xs">
-                                <span>{sprintFilterLabel(sprint)}</span>
-                                {editDays(sprint, field, label, max)}
+                        <div className="space-y-1">
+                          {adjustmentStatuses.map((status) => {
+                            const key = adjustmentKey(status, row.name);
+                            const statusLabel = status === "open" ? "Open" : "Closed";
+                            return (
+                              <label key={status} className="flex items-center justify-end gap-2 text-xs">
+                                {adjustmentStatuses.length > 1 && <span>{statusLabel}</span>}
+                                <input type="number" min={0} step="any" inputMode="decimal"
+                                  aria-label={`${label} days for ${row.name}, ${statusLabel} sprints`}
+                                  value={statusValue(status, field)} placeholder="0"
+                                  className="w-20 rounded border border-slate-300 bg-white px-2 py-1 text-right tabular-nums"
+                                  onChange={(event) => {
+                                    const value = event.currentTarget.value;
+                                    const days = Number(value);
+                                    if (!Number.isFinite(days) || days < 0) return;
+                                    setCapacityAdjustments((previous) => ({
+                                      ...previous, [key]: { ...previous[key], [field]: value },
+                                    }));
+                                  }}
+                                />
                               </label>
-                            ))}
-                          </div>
-                        </details>
+                            );
+                          })}
+                          {adjustmentStatuses.length > 1 && <div className="text-xs text-slate-500">Total {displayDays(totals[field])} d</div>}
+                        </div>
                       );
                     };
                     const showWork = () => open(`QA Workload · ${row.name}`,
@@ -1200,7 +1216,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                         <button type="button" className="text-jira-blue hover:underline" onClick={showWork}>{row.name}</button>
                       </th>
                       {[row.work.length, row.complete, row.subtasks, row.bugs, baseDays,
-                        adjustmentCell("leave", "Holidays and Leave", daysPerSprint),
+                        adjustmentCell("leave", "Holidays and Leave"),
                         displayDays(capacity), displayDays(jiraDays), adjustmentCell("snow", "SNOW"),
                         displayDays(allocated), displayDays(loggedDays),
                         capacitySprintCount ? <span className={`inline-block whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${tone}`}>
