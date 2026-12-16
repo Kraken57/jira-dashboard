@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   IssueRow,
   QaCapacityData,
@@ -68,6 +68,29 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   // pod/quarter/sprint bar (which is hidden on this tab).
   const [capacityFilters, setCapacityFilters] = useState(QA_FILTER_DEFAULTS);
   const [capacityAdjustments, setCapacityAdjustments] = useState<Record<string, { leave?: string; snow?: string }>>({});
+  const [capacityEditSprint, setCapacityEditSprint] = useState("");
+  const [loadedCapacityKey, setLoadedCapacityKey] = useState<string>();
+  const [capacitySaveError, setCapacitySaveError] = useState(false);
+  const capacityStorageKey = `qa-capacity-days-v1:${jiraDomain || "local"}`;
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(capacityStorageKey);
+      setCapacityAdjustments(saved ? JSON.parse(saved) : {});
+    } catch {
+      setCapacityAdjustments({});
+    }
+    setCapacitySaveError(false);
+    setLoadedCapacityKey(capacityStorageKey);
+  }, [capacityStorageKey]);
+  useEffect(() => {
+    if (loadedCapacityKey !== capacityStorageKey) return;
+    try {
+      window.localStorage.setItem(capacityStorageKey, JSON.stringify(capacityAdjustments));
+      setCapacitySaveError(false);
+    } catch {
+      setCapacitySaveError(true);
+    }
+  }, [capacityAdjustments, capacityStorageKey, loadedCapacityKey]);
   const [defectFilters, setDefectFilters] = useState<Omit<FilterState, "sprintStatus"> & { sprintStatus: FilterState["sprintStatus"] | "unknown" }>(QA_FILTER_DEFAULTS);
   const [defectReporterSearch, setDefectReporterSearch] = useState("");
   const [selectedZephyrMember, setSelectedZephyrMember] = useState<string | null>(null);
@@ -540,15 +563,26 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   const selectedCapacitySprints = capacitySprint === "all"
     ? capacitySprints : capacitySprints.filter((id) => id === capacitySprint);
   const selectedCapacitySprintIds = new Set(selectedCapacitySprints);
-  const canEditCapacity = capacitySprint !== "all" && selectedCapacitySprintIds.has(capacitySprint);
+  const editSprint = selectedCapacitySprintIds.has(capacityEditSprint)
+    ? capacityEditSprint : selectedCapacitySprints[0];
+  const canEditCapacity = Boolean(editSprint) && loadedCapacityKey === capacityStorageKey;
   const matchesCapacity = (item: DefectPodFields, names: string[]) =>
     capacityPodMatches(item) && names.some((name) =>
       matchesCapacitySprint(name) && selectedCapacitySprintIds.has(sprintGroup(name)));
   const isSubtask = (type: string) => /^sub[ -]?task$/i.test(type);
   const isCanceledWork = (status: string) => /^cancell?ed$/i.test(status.trim());
-  const hoursPerSprint = 80;
-  const totalSprintCapacity = selectedCapacitySprints.length * hoursPerSprint;
-  const displayHours = (value: number | null) => value === null ? "N/A" : Number(value.toFixed(1));
+  const hoursPerDay = 8;
+  const daysPerSprint = 10;
+  const selectedSourceSprints = capacityNames.filter((name) =>
+    matchesCapacitySprint(name) && selectedCapacitySprintIds.has(sprintGroup(name)));
+  const closedSprintIds = new Set(selectedSourceSprints
+    .filter((name) => sprintLifecycle(sprintMeta[name]) === "closed").map(sprintGroup));
+  const hasOpenSprint = selectedSourceSprints.some((name) =>
+    sprintLifecycle(sprintMeta[name]) === "open");
+  const capacitySprintCount = capacitySprint === "all"
+    ? closedSprintIds.size + Number(hasOpenSprint) : selectedCapacitySprints.length;
+  const baseDays = capacitySprintCount * daysPerSprint;
+  const displayDays = (value: number | null) => value === null ? "N/A" : Number(value.toFixed(3));
   const capacityWork = new Map<string, IssueRow>();
   for (const issue of qaDefects) {
     if (!capacityItemsByKey.has(issue.key) && !isCanceledWork(issue.status) && matchesCapacity(issue, sprintNames(issue))) {
@@ -1082,21 +1116,30 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
               }}
               onReset={() => { setCapacityFilters(QA_FILTER_DEFAULTS); setModal(null); }}
             />
-            <div className="max-w-sm">
-              <Select label="QA Capacity Sprint" value={capacitySprint}
-                items={[{ id: "all", name: "All sprints" }, ...capacitySprints.map((id) => ({ id, name: sprintFilterLabel(id) }))]}
-                onChange={(id) => {
-                  setModal(null);
-                  setCapacityFilters((previous) => ({ ...previous, sprint: [id] }));
-                }}
-              />
+            <div className="flex flex-wrap gap-3">
+              <div className="min-w-48">
+                <Select label="QA Capacity Sprint" value={capacitySprint}
+                  items={[{ id: "all", name: "All sprints" }, ...capacitySprints.map((id) => ({ id, name: sprintFilterLabel(id) }))]}
+                  onChange={(id) => {
+                    setModal(null);
+                    setCapacityFilters((previous) => ({ ...previous, sprint: [id] }));
+                  }}
+                />
+              </div>
+              {selectedCapacitySprints.length > 1 && (
+                <div className="min-w-48">
+                  <Select label="Edit leave and SNOW for" value={editSprint}
+                    items={selectedCapacitySprints.map((id) => ({ id, name: sprintFilterLabel(id) }))}
+                    onChange={setCapacityEditSprint}
+                  />
+                </div>
+              )}
             </div>
             <p className="text-xs text-slate-600">
-              Capacity starts at 80 hours per sprint and subtracts leave.
-              Utilization compares capacity with Jira estimates plus SNOW.
-              {canEditCapacity ? " Enter leave and SNOW in hours." : " Select a sprint to edit its leave and SNOW hours."}
-              Jira logged hours are totals on the selected work items.
+              Effort is shown in days (8 hours per day). Capacity allows 10 days per closed sprint and one 10-day allowance for open sprints.
+              Edits are saved in this browser. Logged days reflect Jira time on the selected work items.
             </p>
+            {capacitySaveError && <p role="alert" className="text-xs text-red-700">This browser could not save your leave and SNOW edits.</p>}
             <div className="overflow-x-auto rounded-lg border border-slate-200">
               <table className="w-full text-left text-sm">
                 <thead className="bg-slate-100">
@@ -1106,13 +1149,13 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                     <th colSpan={5} scope="colgroup" className="border-l border-slate-200 px-3 py-2">Allocation and utilization</th>
                   </tr>
                   <tr className="border-y border-slate-200">
-                    {["QA member", "Assigned", "Completed", "Subtasks", "Bugs", "Total Sprint Capacity (h)", "Holidays and Leave (h)", "Capacity (h)", "Allocated Work Jira (h)", "SNOW (h)", "Allocated Work (h)", "Logged Hours", "Utilization"].map((label) =>
+                    {["QA member", "Assigned", "Completed", "Subtasks", "Bugs", "Base days", "Leave", "Capacity", "Jira estimate", "SNOW", "Allocated", "Logged", "Utilization"].map((label) =>
                       <th key={label} scope="col" className="border-l border-slate-200 px-3 py-2 first:border-l-0">{label}</th>)}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {capacityRows.map((row) => {
-                    const key = JSON.stringify([capacitySprint, row.name]);
+                    const key = JSON.stringify([editSprint, row.name]);
                     const adjustment = capacityAdjustments[key] ?? {};
                     const totals = selectedCapacitySprints.reduce((sum, sprint) => {
                       const entry = capacityAdjustments[JSON.stringify([sprint, row.name])];
@@ -1120,20 +1163,22 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                       sum.snow += Number(entry?.snow || 0);
                       return sum;
                     }, { leave: 0, snow: 0 });
-                    const capacity = totalSprintCapacity - totals.leave;
-                    const allocated = row.estimated + totals.snow;
-                    const difference = Math.round((allocated - capacity) * 1e8) / 1e8;
-                    const utilization = difference > 0 ? "Overutilized" : difference < 0 ? "Underutilized" : "Fully allocated";
-                    const tone = difference > 0 ? "bg-red-100 text-red-800" : difference < 0 ? "bg-orange-100 text-orange-800" : "bg-green-100 text-green-800";
-                    const editHours = (field: "leave" | "snow", label: string, max?: number) => (
+                    const capacity = baseDays - totals.leave;
+                    const jiraDays = row.estimated / hoursPerDay;
+                    const loggedDays = row.logged === null ? null : row.logged / hoursPerDay;
+                    const allocated = jiraDays + totals.snow;
+                    const difference = Math.round((capacity - allocated) * 1e8) / 1e8;
+                    const utilization = difference < 0 ? "Overutilized" : difference > 0 ? "Underutilized" : "Fully allocated";
+                    const tone = difference < 0 ? "bg-red-100 text-red-800" : difference > 0 ? "bg-orange-100 text-orange-800" : "bg-green-100 text-green-800";
+                    const editDays = (field: "leave" | "snow", label: string, max?: number) => (
                       <input type="number" min={0} max={max} step="any" inputMode="decimal"
-                        aria-label={`${label} for ${row.name}`}
+                        aria-label={`${label} days for ${row.name}`}
                         value={adjustment[field] ?? ""} placeholder="0"
                         className="w-20 rounded border border-slate-300 bg-white px-2 py-1 text-right tabular-nums"
                         onChange={(event) => {
                           const value = event.currentTarget.value;
-                          const hours = Number(value);
-                          if (!Number.isFinite(hours) || hours < 0 || (max !== undefined && hours > max)) return;
+                          const days = Number(value);
+                          if (!Number.isFinite(days) || days < 0 || (max !== undefined && days > max)) return;
                           setCapacityAdjustments((previous) => ({
                             ...previous, [key]: { ...previous[key], [field]: value },
                           }));
@@ -1141,16 +1186,22 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                       />
                     );
                     const showWork = () => open(`QA Workload · ${row.name}`,
-                      `${row.work.length} assigned · ${row.complete} completed · ${row.subtasks} subtasks · ${row.bugs} bugs · ${displayHours(row.logged)} logged hours`,
+                      `${row.work.length} assigned · ${row.complete} completed · ${row.subtasks} subtasks · ${row.bugs} bugs · ${displayDays(loggedDays)} logged days`,
                       row.work, false);
                     return <tr key={row.name} className="even:bg-slate-50">
                       <th scope="row" className="whitespace-nowrap px-3 py-2 font-medium">
                         <button type="button" className="text-jira-blue hover:underline" onClick={showWork}>{row.name}</button>
                       </th>
-                      {[row.work.length, row.complete, row.subtasks, row.bugs, totalSprintCapacity,
-                        canEditCapacity ? editHours("leave", "Holidays and Leave", hoursPerSprint) : displayHours(totals.leave), displayHours(capacity),
-                        displayHours(row.estimated), canEditCapacity ? editHours("snow", "SNOW") : displayHours(totals.snow), displayHours(allocated), displayHours(row.logged),
-                        selectedCapacitySprints.length ? <span className={`inline-block whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${tone}`}>{utilization}</span> : "N/A"]
+                      {[row.work.length, row.complete, row.subtasks, row.bugs, baseDays,
+                        canEditCapacity ? <div className="space-y-1">{editDays("leave", "Holidays and Leave", daysPerSprint)}
+                          {selectedCapacitySprints.length > 1 && <div className="text-xs text-slate-500">Total {displayDays(totals.leave)}</div>}</div> : displayDays(totals.leave),
+                        displayDays(capacity), displayDays(jiraDays),
+                        canEditCapacity ? <div className="space-y-1">{editDays("snow", "SNOW")}
+                          {selectedCapacitySprints.length > 1 && <div className="text-xs text-slate-500">Total {displayDays(totals.snow)}</div>}</div> : displayDays(totals.snow),
+                        displayDays(allocated), displayDays(loggedDays),
+                        capacitySprintCount ? <span className={`inline-block whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${tone}`}>
+                          {difference > 0 ? "+" : ""}{displayDays(difference)} d · {utilization}
+                        </span> : "N/A"]
                         .map((value, index) => <td key={index} className="border-l border-slate-200 px-3 py-2 text-right tabular-nums">{value}</td>)}
                     </tr>;
                   })}
