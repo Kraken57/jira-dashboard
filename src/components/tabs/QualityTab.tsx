@@ -1167,7 +1167,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                     const allocated = jiraDays + totals.snow;
                     const difference = Math.round((capacity - allocated) * 1e8) / 1e8;
                     const utilization = difference < 0 ? "Overutilized" : difference > 0 ? "Underutilized" : "Fully allocated";
-                    const tone = difference < 0 ? "bg-orange-100 text-orange-800" : difference > 0 ? "bg-red-100 text-red-800" : "bg-green-100 text-green-800";
+                    const tone = difference < 0 ? "bg-red-100 text-red-800" : difference > 0 ? "bg-orange-100 text-orange-800" : "bg-green-100 text-green-800";
                     const adjustmentCell = (field: AdjustmentField, label: string) => {
                       if (!canEditCapacity || !selectedCapacitySprints.length) return displayDays(totals[field]);
                       if (selectedCapacitySprints.length === 1) return adjustmentInput(selectedCapacitySprints[0], row.name, field);

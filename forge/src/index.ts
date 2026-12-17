@@ -1885,6 +1885,64 @@ interface FeedEnvelope {
   zephyr?: ZephyrData;
 }
 
+function getUatDefectJql() {
+  return process.env.JIRA_QA_UAT_DEFECT_JQL?.trim() || 'type = Bug AND summary ~ "UAT"';
+}
+
+function mapQaDefects(
+  source: Awaited<ReturnType<typeof jiraClient.searchIssuesJql>>,
+  config: Awaited<ReturnType<typeof getFieldConfig>>,
+  issuesByKey: Map<string, ReturnType<typeof mapIssueToWorkItem>>,
+  sprintMeta: FeedEnvelope["sprintMeta"],
+) {
+  return source.map((issue) => {
+    const item = mapIssueToWorkItem(issue, config);
+    const inferred = inferDefectSprint(item, linkedWorkKeys(issue.fields ?? {}), issuesByKey, sprintMeta);
+    return {
+      key: item.key,
+      summary: item.summary,
+      workType: item.workType,
+      status: item.status,
+      storyPoints: item.storyPoints,
+      podKey: item.podKey,
+      podName: item.podName,
+      sprint: item.sprints.length ? item.sprints.join(", ") : inferred?.sprint ?? "Backlog",
+      ...(inferred ? { inferredSprintFrom: inferred.subtaskKeys } : {}),
+      assignee: item.assignee || "Unassigned",
+      reporter: item.reporter || "Unassigned",
+      projectKey: item.projectKey,
+      projectName: item.projectName,
+      priority: item.priority || "Unspecified",
+      createdDate: item.createdDate || "",
+      resolutionDate: item.resolutionDate || undefined,
+      dueDate: item.dueDate || "",
+      isDone: isDoneStatus(item.status),
+      originalEstimateHours: Math.round((item.originalEstimateSeconds || 0) / 360) / 10,
+      loggedEffortHours: (item.timeSpentSeconds || 0) / 3600,
+    };
+  });
+}
+
+async function fillMissingUatDefects(envelope: FeedEnvelope): Promise<FeedEnvelope> {
+  if (Array.isArray(envelope.qaUatDefects)) return envelope;
+  // Older snapshots predate the default UAT query. Fetch just the missing
+  // results while the resolver still has Jira authorization.
+  try {
+    const config = await getFieldConfig();
+    const issues = await jiraClient.searchIssuesJql(getUatDefectJql(), [
+      "summary", "issuetype", "status", "project", "reporter", "assignee",
+      "parent", "issuelinks", "subtasks", "priority", "created", "resolutiondate",
+      config.sprintField, config.podField,
+    ]);
+    const sprintMeta = { ...collectSprintMeta(issues, config.sprintField), ...envelope.sprintMeta };
+    const issuesByKey = new Map(envelope.items.map((item) => [item.key, item]));
+    return { ...envelope, sprintMeta, qaUatDefects: mapQaDefects(issues, config, issuesByKey, sprintMeta) };
+  } catch (error) {
+    console.warn("[JIRA_FETCH] Cached feed UAT lookup failed", error);
+    return envelope;
+  }
+}
+
 async function fetchAndStoreFeed(): Promise<FeedEnvelope> {
   const startedAt = Date.now();
   const config = await getFieldConfig();
@@ -1912,7 +1970,7 @@ async function fetchAndStoreFeed(): Promise<FeedEnvelope> {
   ];
   const baseDefectJql = config.jql.replace(/\s+ORDER\s+BY[\s\S]*$/i, "").trim();
   const defectJql = process.env.JIRA_QA_DEFECT_JQL?.trim() || `(${baseDefectJql}) AND issuetype in (Bug, Defect)`;
-  const uatDefectJql = process.env.JIRA_QA_UAT_DEFECT_JQL?.trim() || 'type = Bug AND summary ~ "UAT"';
+  const uatDefectJql = getUatDefectJql();
   const leakageDefectJql = process.env.JIRA_QA_LEAKAGE_DEFECT_JQL?.trim() || "";
   console.info("[JIRA_FETCH] Forge feed assembly started", {
     uatQueryConfigured: Boolean(uatDefectJql),
@@ -1955,37 +2013,11 @@ async function fetchAndStoreFeed(): Promise<FeedEnvelope> {
     }
   });
   const sprintMeta = collectSprintMeta([...issues, ...defects, ...linkedIssues], config.sprintField);
-  const mapQaDefects = (source: any[]) => source.map((issue: any) => {
-    const item = mapIssueToWorkItem(issue, config);
-    const inferred = inferDefectSprint(item, linkedWorkKeys(issue.fields ?? {}), issuesByKey, sprintMeta);
-    return {
-      key: item.key,
-      summary: item.summary,
-      workType: item.workType,
-      status: item.status,
-      storyPoints: item.storyPoints,
-      podKey: item.podKey,
-      podName: item.podName,
-      sprint: item.sprints.length ? item.sprints.join(", ") : inferred?.sprint ?? "Backlog",
-      ...(inferred ? { inferredSprintFrom: inferred.subtaskKeys } : {}),
-      assignee: item.assignee || "Unassigned",
-      reporter: item.reporter || "Unassigned",
-      projectKey: item.projectKey,
-      projectName: item.projectName,
-      priority: item.priority || "Unspecified",
-      createdDate: item.createdDate || "",
-      resolutionDate: item.resolutionDate || undefined,
-      dueDate: item.dueDate || "",
-      isDone: isDoneStatus(item.status),
-      originalEstimateHours: Math.round((item.originalEstimateSeconds || 0) / 360) / 10,
-      loggedEffortHours: (item.timeSpentSeconds || 0) / 3600,
-    };
-  });
-  const qaDefects = mapQaDefects(defectIssues);
+  const qaDefects = mapQaDefects(defectIssues, config, issuesByKey, sprintMeta);
   const envelope: FeedEnvelope = {
     qaDefects,
-    ...(uatDefectJql ? { qaUatDefects: mapQaDefects(uatDefectIssues) } : {}),
-    ...(leakageDefectJql ? { qaLeakageDefects: mapQaDefects(leakageDefectIssues) } : {}),
+    ...(uatDefectJql ? { qaUatDefects: mapQaDefects(uatDefectIssues, config, issuesByKey, sprintMeta) } : {}),
+    ...(leakageDefectJql ? { qaLeakageDefects: mapQaDefects(leakageDefectIssues, config, issuesByKey, sprintMeta) } : {}),
     items: inheritParentContext(
       issues.map((issue: any) => mapIssueToWorkItem(issue, config))
     ),
@@ -2167,7 +2199,7 @@ resolver.define("getRawFeed", async (req) => {
         if (envelope && Array.isArray(envelope.qaDefects) && envelope.items.every((item) => Array.isArray(item.fixVersions))) {
           // Older cached envelopes may contain Zephyr data. Keep the raw Jira
           // resolver response small and let the Quality tab request Zephyr.
-          const { zephyr: _legacyZephyr, ...jiraEnvelope } = envelope;
+          const { zephyr: _legacyZephyr, ...jiraEnvelope } = await fillMissingUatDefects(envelope);
           return { ...jiraEnvelope, source: "kvs", ageMs };
         }
       } else if (ageMs <= FEED_STALE_OK_MS) {
@@ -2175,7 +2207,7 @@ resolver.define("getRawFeed", async (req) => {
         // next open pays the refresh instead of this user (still never both).
         const envelope = await assembleFeed(meta);
         if (envelope && Array.isArray(envelope.qaDefects) && envelope.items.every((item) => Array.isArray(item.fixVersions))) {
-          const { zephyr: _legacyZephyr, ...jiraEnvelope } = envelope;
+          const { zephyr: _legacyZephyr, ...jiraEnvelope } = await fillMissingUatDefects(envelope);
           void fetchAndStoreFeed().catch((err: unknown) =>
             console.warn("[feed] background refresh failed:", err)
           );
