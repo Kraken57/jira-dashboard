@@ -86,18 +86,20 @@ function MultiSelect({
   items,
   value,
   onChange,
+  preserveOrder,
 }: {
   label: string;
   items: FilterOption[];
   value: string[];
   onChange: (ids: string[]) => void;
+  preserveOrder?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const [search, setSearch] = useState("");
-  const orderedItems = sortFilterOptions(items);
+  const orderedItems = preserveOrder ? items : sortFilterOptions(items);
   const visibleItems = orderedItems.filter((item) =>
-    item.id === "all" || item.name.toLowerCase().includes(search.trim().toLowerCase()));
+    item.id === "all" || [item.name, item.sub].some((text) => text?.toLowerCase().includes(search.trim().toLowerCase())));
   const selectableItems = orderedItems.filter((item) => item.id !== "all");
   const selectedItems = selectableItems.filter((item) => value.includes("all") || value.includes(item.id));
   const selectedIds = new Set(selectedItems.map((item) => item.id));
@@ -199,6 +201,7 @@ interface TabFiltersProps {
   onChange: (key: FilterKey, value: FilterValue) => void;
   onReset?: () => void;
   snapshot?: ReactNode;
+  preserveOrder?: FilterKey[];
 }
 
 export function TabFilters({
@@ -210,6 +213,7 @@ export function TabFilters({
   onChange,
   onReset,
   snapshot,
+  preserveOrder,
 }: TabFiltersProps) {
   if (keys.length === 0) return null;
 
@@ -241,6 +245,7 @@ export function TabFilters({
               <MultiSelect
                 label={labels?.[key] ?? LABELS[key]}
                 items={options[key] || []}
+                preserveOrder={preserveOrder?.includes(key)}
                 value={value[key] as string[]}
                 onChange={(ids) => onChange(key, ids)}
               />

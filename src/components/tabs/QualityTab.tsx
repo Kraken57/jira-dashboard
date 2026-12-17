@@ -69,6 +69,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   const [capacityFilters, setCapacityFilters] = useState(QA_FILTER_DEFAULTS);
   const [capacityAdjustments, setCapacityAdjustments] = useState<Record<string, { leave?: string; snow?: string }>>({});
   const [loadedCapacityKey, setLoadedCapacityKey] = useState<string>();
+  const [adjustmentEditor, setAdjustmentEditor] = useState<string | null>(null);
   const [capacitySaveError, setCapacitySaveError] = useState(false);
   const capacityStorageKey = `qa-capacity-days-v1:${jiraDomain || "local"}`;
   useEffect(() => {
@@ -107,7 +108,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
       return [key, { key, name: issue.podName || issue.projectName || issue.podKey || issue.projectKey || key }] as const;
     })).values()
   ).sort((a, b) => a.name.localeCompare(b.name));
-  const { aliases } = useMemo(() => commonizeSprints(qualityItems, sprintMeta, {
+  const { aliases, meta: commonSprintMeta } = useMemo(() => commonizeSprints(qualityItems, sprintMeta, {
     podId: "all", quarterId: "all", sprintId: "all",
   }), [qualityItems, sprintMeta]);
   const includes = (selected: string[], value: string) => selected.includes("all") || selected.includes(value);
@@ -564,15 +565,15 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
     ...qaDefects.filter(capacityPodMatches).flatMap(sprintNames),
   ])];
   const capacityQuarters = [...new Set(capacityNames.map(quarterOf))]
-    .filter((id) => id && id.toLowerCase() !== "all").sort().reverse();
+    .filter((id) => id && id.toLowerCase() !== "all").sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
   const matchesCapacitySprint = (name: string) =>
-    includes(capacityFilters.quarter, quarterOf(name)) &&
-    (capacityFilters.sprintStatus === "all" || sprintLifecycle(sprintMeta[name]) === capacityFilters.sprintStatus);
+    includes(capacityFilters.quarter, quarterOf(name));
+  const descending = (a: string, b: string) => b.localeCompare(a, undefined, { numeric: true });
+  const sprintStart = (id: string) => (commonSprintMeta[id] ?? sprintMeta[id])?.startDate ?? "";
   const capacitySprints = [...new Set(capacityNames.filter(matchesCapacitySprint).map(sprintGroup))]
-    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  const capacitySprint = capacityFilters.sprint[0];
-  const selectedCapacitySprints = capacitySprint === "all"
-    ? capacitySprints : capacitySprints.filter((id) => id === capacitySprint);
+    .sort((a, b) => descending(sprintStart(a), sprintStart(b)) ||
+      descending(quarterOf(a), quarterOf(b)) || descending(a, b));
+  const selectedCapacitySprints = capacitySprints.filter((id) => includes(capacityFilters.sprint, id));
   const selectedCapacitySprintIds = new Set(selectedCapacitySprints);
   const canEditCapacity = loadedCapacityKey === capacityStorageKey;
   const matchesCapacity = (item: DefectPodFields, names: string[]) =>
@@ -584,27 +585,28 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   const daysPerSprint = 10;
   const selectedSourceSprints = capacityNames.filter((name) =>
     matchesCapacitySprint(name) && selectedCapacitySprintIds.has(sprintGroup(name)));
-  const closedSprintIds = new Set(selectedSourceSprints
-    .filter((name) => sprintLifecycle(sprintMeta[name]) === "closed").map(sprintGroup));
-  const hasOpenSprint = selectedSourceSprints.some((name) =>
-    sprintLifecycle(sprintMeta[name]) === "open");
-  type CapacityStatus = "open" | "closed";
-  const adjustmentStatuses: CapacityStatus[] = [
-    ...(hasOpenSprint ? ["open" as const] : []),
-    ...(closedSprintIds.size ? ["closed" as const] : []),
-  ];
-  const adjustmentKey = (status: CapacityStatus, member: string) =>
-    JSON.stringify([`status:${status}`, member]);
-  // Preserve earlier sprint entries as opening totals until a status total is edited.
-  const legacyStatusBySprint = new Map<string, CapacityStatus>();
-  for (const name of Object.keys(sprintMeta)) {
-    const status = sprintLifecycle(sprintMeta[name]);
-    if (status === "unknown") continue;
-    const id = sprintGroup(name);
-    if (status === "open" || !legacyStatusBySprint.has(id)) legacyStatusBySprint.set(id, status);
-  }
-  const capacitySprintCount = capacitySprint === "all"
-    ? closedSprintIds.size + Number(hasOpenSprint) : selectedCapacitySprints.length;
+  const openSprintIds = new Set(selectedSourceSprints
+    .filter((name) => sprintLifecycle(sprintMeta[name]) === "open").map(sprintGroup));
+  const capacitySprintCount = selectedCapacitySprints.length - openSprintIds.size + Number(openSprintIds.size > 0);
+  type AdjustmentField = "leave" | "snow";
+  const adjustmentKey = (sprint: string, member: string) => JSON.stringify([sprint, member]);
+  const adjustmentInput = (sprint: string, member: string, field: AdjustmentField) => {
+    const key = adjustmentKey(sprint, member);
+    return <input type="number" min={0} step="any" inputMode="decimal"
+      aria-label={`${field === "leave" ? "Leave" : "SNOW"} days for ${member}, ${sprintFilterLabel(sprint)} ${quarterOf(sprint)}`}
+      value={capacityAdjustments[key]?.[field] ?? ""} placeholder="0"
+      className="w-14 max-w-full rounded border border-slate-300 bg-white px-1 py-1 text-center tabular-nums"
+      onClick={(event) => event.stopPropagation()}
+      onChange={(event) => {
+        const value = event.currentTarget.value;
+        const days = Number(value);
+        if (!Number.isFinite(days) || days < 0) return;
+        setCapacityAdjustments((previous) => ({
+          ...previous, [key]: { ...previous[key], [field]: value },
+        }));
+      }}
+    />;
+  };
   const baseDays = capacitySprintCount * daysPerSprint;
   const displayDays = (value: number | null) => value === null ? "N/A" : Number(value.toFixed(3));
   const capacityWork = new Map<string, IssueRow>();
@@ -1115,76 +1117,52 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
           )}
           <section className="space-y-4 rounded-xl border border-jira-border bg-white p-5">
             <h2 className="text-lg font-bold">QA Team Capacity &amp; Workload</h2>
-            <TabFilters title="QA Capacity" keys={["pod", "quarter", "sprintStatus", "developer"]}
+            <TabFilters title="QA Capacity" keys={["pod", "quarter", "sprint", "developer"]}
+              preserveOrder={["quarter", "sprint"]}
               labels={{ developer: "QA Members" }}
               value={capacityFilters}
               options={{
                 pod: [{ id: "all", name: "All pods" }, ...capacityPods],
                 quarter: [{ id: "all", name: "All quarters / PIs" }, ...capacityQuarters.map((id) => ({ id, name: id }))],
-                sprintStatus: [
-                  { id: "all", name: "Any Sprint Status" },
-                  { id: "open", name: "Open Sprints" },
-                  { id: "closed", name: "Closed Sprints" },
-                ],
+                sprint: [{ id: "all", name: "All sprints" }, ...capacitySprints.map((id) => ({
+                  id, name: sprintFilterLabel(id), sub: quarterOf(id) || undefined,
+                }))],
                 developer: [{ id: "all", name: "All members" }, ...qaRoster.map(({ name }) => ({ id: name, name }))],
               }}
               onChange={(key, value) => {
                 setModal(null);
                 setCapacityFilters((previous) => {
-                  if (key === "sprintStatus" && (value === "all" || value === "open" || value === "closed")) {
-                    return { ...previous, sprintStatus: value, sprint: ["all"] };
-                  }
                   if (!Array.isArray(value)) return previous;
                   if (key === "pod") return { ...previous, pod: value, quarter: ["all"], sprint: ["all"] };
                   if (key === "quarter") return { ...previous, quarter: value, sprint: ["all"] };
-                  if (key === "developer") return { ...previous, developer: value };
+                  if (key === "developer" || key === "sprint") return { ...previous, [key]: value };
                   return previous;
                 });
               }}
               onReset={() => { setCapacityFilters(QA_FILTER_DEFAULTS); setModal(null); }}
             />
-            <div className="flex flex-wrap gap-3">
-              <div className="min-w-48">
-                <Select label="QA Capacity Sprint" value={capacitySprint}
-                  items={[{ id: "all", name: "All sprints" }, ...capacitySprints.map((id) => ({ id, name: sprintFilterLabel(id) }))]}
-                  onChange={(id) => {
-                    setModal(null);
-                    setCapacityFilters((previous) => ({ ...previous, sprint: [id] }));
-                  }}
-                />
-              </div>
-            </div>
             <p className="text-xs text-slate-600">
-              Effort is shown in days (8 hours per day). Capacity allows 10 days per closed sprint and one 10-day allowance for open sprints.
-              Leave and SNOW are saved per person for Open or Closed sprints in this browser. Logged days reflect Jira time on the selected work items.
+              One day equals 8 hours. Open sprints share one 10-day capacity allowance. Leave and SNOW are saved per member and sprint in this browser.
+              Select a combined value to edit its sprint entries.
             </p>
             {capacitySaveError && <p role="alert" className="text-xs text-red-700">This browser could not save your leave and SNOW edits.</p>}
             <div className="overflow-x-auto rounded-lg border border-slate-200">
-              <table className="w-full text-left text-sm">
+              <table className="w-full text-center text-xs">
                 <thead className="bg-slate-100">
                   <tr className="text-xs uppercase tracking-wide text-slate-600">
-                    <th colSpan={5} scope="colgroup" className="px-3 py-2">Assigned work</th>
+                    <th colSpan={3} scope="colgroup" className="px-2 py-2">Assigned work</th>
                     <th colSpan={3} scope="colgroup" className="border-l border-slate-200 px-3 py-2">Sprint capacity</th>
                     <th colSpan={5} scope="colgroup" className="border-l border-slate-200 px-3 py-2">Allocation and utilization</th>
                   </tr>
                   <tr className="border-y border-slate-200">
-                    {["QA member", "Assigned", "Completed", "Subtasks", "Bugs", "Base days", "Leave", "Capacity", "Jira estimate", "SNOW", "Allocated", "Logged", "Utilization"].map((label) =>
-                      <th key={label} scope="col" className="border-l border-slate-200 px-3 py-2 first:border-l-0">{label}</th>)}
+                    {["QA member", "Assigned", "Completed", "Base days", "Leave", "Capacity", "Jira estimate", "SNOW", "Allocated", "Logged", "Utilization"].map((label) =>
+                      <th key={label} scope="col" className="border-l border-slate-200 px-1.5 py-2 first:border-l-0">{label}</th>)}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {capacityRows.map((row) => {
-                    const statusValue = (status: CapacityStatus, field: "leave" | "snow") => {
-                      const saved = capacityAdjustments[adjustmentKey(status, row.name)]?.[field];
-                      if (saved !== undefined) return saved;
-                      let total = 0;
-                      for (const [id, lifecycle] of legacyStatusBySprint) {
-                        if (lifecycle === status) total += Number(capacityAdjustments[JSON.stringify([id, row.name])]?.[field] || 0);
-                      }
-                      return total ? String(total) : "";
-                    };
-                    const totalAdjustment = (field: "leave" | "snow") =>
-                      adjustmentStatuses.reduce((sum, status) => sum + Number(statusValue(status, field) || 0), 0);
+                    const totalAdjustment = (field: AdjustmentField) => selectedCapacitySprints.reduce(
+                      (sum, sprint) => sum + Number(capacityAdjustments[adjustmentKey(sprint, row.name)]?.[field] || 0), 0);
                     const totals = { leave: totalAdjustment("leave"), snow: totalAdjustment("snow") };
                     const capacity = baseDays - totals.leave;
                     const jiraDays = row.estimated / hoursPerDay;
@@ -1193,54 +1171,34 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                     const difference = Math.round((capacity - allocated) * 1e8) / 1e8;
                     const utilization = difference < 0 ? "Overutilized" : difference > 0 ? "Underutilized" : "Fully allocated";
                     const tone = difference < 0 ? "bg-red-100 text-red-800" : difference > 0 ? "bg-orange-100 text-orange-800" : "bg-green-100 text-green-800";
-                    const adjustmentCell = (field: "leave" | "snow", label: string) => {
-                      if (!canEditCapacity || !adjustmentStatuses.length) return displayDays(totals[field]);
-                      return (
-                        <div className="space-y-1">
-                          {adjustmentStatuses.map((status) => {
-                            const key = adjustmentKey(status, row.name);
-                            const statusLabel = status === "open" ? "Open" : "Closed";
-                            return (
-                              <label key={status} className="flex items-center justify-end gap-2 text-xs">
-                                {adjustmentStatuses.length > 1 && <span>{statusLabel}</span>}
-                                <input type="number" min={0} step="any" inputMode="decimal"
-                                  aria-label={`${label} days for ${row.name}, ${statusLabel} sprints`}
-                                  value={statusValue(status, field)} placeholder="0"
-                                  className="w-20 rounded border border-slate-300 bg-white px-2 py-1 text-right tabular-nums"
-                                  onChange={(event) => {
-                                    const value = event.currentTarget.value;
-                                    const days = Number(value);
-                                    if (!Number.isFinite(days) || days < 0) return;
-                                    setCapacityAdjustments((previous) => ({
-                                      ...previous, [key]: { ...previous[key], [field]: value },
-                                    }));
-                                  }}
-                                />
-                              </label>
-                            );
-                          })}
-                          {adjustmentStatuses.length > 1 && <div className="text-xs text-slate-500">Total {displayDays(totals[field])} d</div>}
-                        </div>
-                      );
+                    const adjustmentCell = (field: AdjustmentField, label: string) => {
+                      if (!canEditCapacity || !selectedCapacitySprints.length) return displayDays(totals[field]);
+                      if (selectedCapacitySprints.length === 1) return adjustmentInput(selectedCapacitySprints[0], row.name, field);
+                      return <button type="button"
+                        aria-label={`Edit ${label} for ${row.name}, ${displayDays(totals[field])} days total`}
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-jira-blue hover:bg-slate-100"
+                        onClick={(event) => { event.stopPropagation(); setAdjustmentEditor(row.name); }}>
+                        {displayDays(totals[field])}
+                      </button>;
                     };
                     const showWork = () => open(`QA Workload · ${row.name}`,
                       `${row.work.length} assigned · ${row.complete} completed · ${row.subtasks} subtasks · ${row.bugs} bugs · ${displayDays(loggedDays)} logged days`,
                       row.work, false);
-                    return <tr key={row.name} className="even:bg-slate-50">
-                      <th scope="row" className="whitespace-nowrap px-3 py-2 font-medium">
-                        <button type="button" className="text-jira-blue hover:underline" onClick={showWork}>{row.name}</button>
+                    return <tr key={row.name} onClick={showWork} className="cursor-pointer even:bg-slate-50 hover:bg-blue-50">
+                      <th scope="row" className="px-2 py-2 text-left font-medium">
+                        <button type="button" className="text-jira-blue hover:underline" onClick={(event) => { event.stopPropagation(); showWork(); }}>{row.name}</button>
                       </th>
-                      {[row.work.length, row.complete, row.subtasks, row.bugs, baseDays,
+                      {[row.work.length, row.complete, baseDays,
                         adjustmentCell("leave", "Holidays and Leave"),
                         displayDays(capacity), displayDays(jiraDays), adjustmentCell("snow", "SNOW"),
                         displayDays(allocated), displayDays(loggedDays),
-                        capacitySprintCount ? <span className={`inline-block whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${tone}`}>
-                          {difference > 0 ? "+" : ""}{displayDays(difference)} d · {utilization}
+                        capacitySprintCount ? <span className={`inline-block rounded-lg px-1.5 py-1 text-xs font-semibold ${tone}`}>
+                          {difference > 0 ? "+" : ""}{displayDays(difference)} d<br />{utilization}
                         </span> : "N/A"]
-                        .map((value, index) => <td key={index} className="border-l border-slate-200 px-3 py-2 text-right tabular-nums">{value}</td>)}
+                        .map((value, index) => <td key={index} className="border-l border-slate-200 px-1.5 py-2 tabular-nums">{value}</td>)}
                     </tr>;
                   })}
-                  {!capacityRows.length && <tr><td colSpan={13} className="px-3 py-4">No QA members match these filters.</td></tr>}
+                  {!capacityRows.length && <tr><td colSpan={11} className="px-3 py-4">No QA members match these filters.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -1248,6 +1206,28 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
         </>
       )}
 
+      {adjustmentEditor && (
+        <DetailModal title={`Leave and SNOW · ${adjustmentEditor}`}
+          subtitle="Enter days for each sprint. Changes save automatically in this browser."
+          onClose={() => setAdjustmentEditor(null)}>
+          <table className="w-full text-center text-sm">
+            <thead className="bg-slate-100">
+              <tr><th scope="col" className="p-2 text-left">Sprint</th><th scope="col">Leave</th><th scope="col">SNOW</th></tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {selectedCapacitySprints.map((sprint) => (
+                <tr key={sprint}>
+                  <th scope="row" className="p-2 text-left font-medium">
+                    {sprintFilterLabel(sprint)} <span className="text-slate-500">{quarterOf(sprint)}</span>
+                  </th>
+                  <td>{adjustmentInput(sprint, adjustmentEditor, "leave")}</td>
+                  <td>{adjustmentInput(sprint, adjustmentEditor, "snow")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </DetailModal>
+      )}
       {modal && (
         <IssuesModal
           title={modal.title}
