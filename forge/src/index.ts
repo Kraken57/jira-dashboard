@@ -1912,7 +1912,7 @@ async function fetchAndStoreFeed(): Promise<FeedEnvelope> {
   ];
   const baseDefectJql = config.jql.replace(/\s+ORDER\s+BY[\s\S]*$/i, "").trim();
   const defectJql = process.env.JIRA_QA_DEFECT_JQL?.trim() || `(${baseDefectJql}) AND issuetype in (Bug, Defect)`;
-  const uatDefectJql = process.env.JIRA_QA_UAT_DEFECT_JQL?.trim() || "";
+  const uatDefectJql = process.env.JIRA_QA_UAT_DEFECT_JQL?.trim() || 'type = Bug AND summary ~ "UAT"';
   const leakageDefectJql = process.env.JIRA_QA_LEAKAGE_DEFECT_JQL?.trim() || "";
   console.info("[JIRA_FETCH] Forge feed assembly started", {
     uatQueryConfigured: Boolean(uatDefectJql),

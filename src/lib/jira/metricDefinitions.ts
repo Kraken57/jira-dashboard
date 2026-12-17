@@ -63,10 +63,10 @@ const DEFINITIONS: Record<string, Omit<MetricInsight, "recent" | "trend">> = {
       "Compare with Completed. Look at the status and assignee filters to find where work is piling up.",
   },
   "Defect Density": {
-    what: "Distinct QA bugs per 100 completed story points in the selected pod scope.",
-    formula: "Distinct QA bugs ÷ Completed SP × 100",
+    what: "Distinct QA bugs per 100 completed stories in the selected pod scope.",
+    formula: "Distinct QA bugs ÷ Completed stories × 100",
     howToCompare:
-      "Lower is generally better. Compare pods over the same time scope; the value is N/A when there are no completed story points.",
+      "Lower is generally better. Compare pods over the same time scope; the value is N/A when there are no completed stories.",
   },
   "Total Defects": {
     what: "Distinct Jira Bug issues returned by the configured QA defect query, filtered by selected pod and reporter search.",
@@ -99,9 +99,9 @@ const DEFINITIONS: Record<string, Omit<MetricInsight, "recent" | "trend">> = {
     howToCompare: "Higher means a larger share of in-scope defects is closed. N/A means there are no non-canceled defects.",
   },
   "UAT Defects": {
-    what: "Defects returned by the optional Jira UAT defect query.",
-    formula: "Distinct defect keys returned by JIRA_QA_UAT_DEFECT_JQL in the selected pod and reporter scope",
-    howToCompare: "Use a Jira filter that reliably identifies defects found during UAT. The card shows N/A until that query is configured.",
+    what: "Bugs with UAT in the Jira summary by default.",
+    formula: "Distinct Jira issues returned by the UAT query in the selected Quality filters",
+    howToCompare: "Compare counts across the same sprint and pod scope.",
   },
   "Defect Leakage": {
     what: "Share of the main QA defect set also returned by the separate leakage Jira query.",

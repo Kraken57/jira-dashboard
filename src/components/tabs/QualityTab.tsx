@@ -213,19 +213,16 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   const matchedLeakageRows = scopedLeakageRows.filter((issue) => defectKeys.has(issue.key));
   const leakedDefectCount = matchedLeakageRows.length;
   const defectLeakageRate = qaDefectCount ? Math.round((leakedDefectCount / qaDefectCount) * 1000) / 10 : 0;
-  const deliveredStoryPoints = qualityItems
-    ? qualityItems
-        .filter((issue) =>
-          (doneStatuses ?? ["Done", "Accepted", "Released", "Closed", "Resolved"]).includes(issue.status) &&
-          !/^sub-?task$/i.test(issue.workType) &&
-          matchesPod(issue) && inDefectScope(issue.sprints)
-        )
-        .reduce((total, issue) => total + (issue.storyPoints || 0), 0)
-    : issues
-        .filter((issue) => issue.isDone && matchesPod(issue) && inDefectScope(sprintNames(issue)))
-        .reduce((total, issue) => total + (issue.storyPoints || 0), 0);
-  const defectDensity = deliveredStoryPoints
-    ? Number(((qaDefectCount / deliveredStoryPoints) * 100).toFixed(1))
+  const isStory = (issue: { workType: string }) => /^story$/i.test(issue.workType.trim());
+  const storyDoneStatuses = doneStatuses ?? ["Done", "Accepted", "Released", "Closed", "Resolved"];
+  const completedStories = qualityItems !== EMPTY_ITEMS
+    ? qualityItems.filter((issue) => isStory(issue) && storyDoneStatuses.includes(issue.status) &&
+        matchesPod(issue) && inDefectScope(issue.sprints))
+    : issues.filter((issue) => isStory(issue) && issue.isDone &&
+        matchesPod(issue) && inDefectScope(sprintNames(issue)));
+  const completedStoryCount = new Set(completedStories.map((issue) => issue.key)).size;
+  const defectDensity = completedStoryCount
+    ? Number(((qaDefectCount / completedStoryCount) * 100).toFixed(1))
     : null;
   const additionalPriorities = Array.from(new Set(defectAnalysisRows.map((issue) => issue.priority || "Unspecified")))
     .filter((priority) => !["high", "medium", "low"].includes(priority.toLowerCase()))
@@ -249,8 +246,8 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
     { title: "Open Defects", value: openDefectRows.length, note: "Unresolved; includes reopened", subtitle: `${openDefectRows.length} bugs are not completed or canceled`, rows: openDefectRows, tone: "amber" },
     { title: "Closed Defects", value: completedDefectRows.length, note: "Completed, accepted, or resolved", subtitle: `${completedDefectRows.length} bugs have a completed Jira status`, rows: completedDefectRows, tone: "emerald" },
     { title: "Canceled Defects", value: cancelledDefectRows.length, note: "Canceled or rejected statuses", subtitle: `${cancelledDefectRows.length} bugs are canceled or rejected and excluded from the resolution-rate denominator`, rows: cancelledDefectRows, tone: "rose" },
-    { title: "Defect Density", value: defectDensity === null ? "N/A" : defectDensity, note: "Bugs per 100 completed story points", subtitle: defectDensity === null ? "Density is unavailable because no completed story points are in scope" : `${qaDefectCount} distinct QA bugs ÷ ${deliveredStoryPoints} completed story points × 100`, rows: defectAnalysisRows, tone: "blue" },
-    { title: "UAT Defects", value: qaUatDefects === undefined ? "N/A" : scopedUatRows.length, note: qaUatDefects === undefined ? "Configure the UAT Jira query" : "Distinct bugs from the UAT Jira query", subtitle: qaUatDefects === undefined ? "Configure JIRA_QA_UAT_DEFECT_JQL to enable this analysis" : `${scopedUatRows.length} distinct UAT defects in the selected scope`, rows: scopedUatRows, tone: "sky" },
+    { title: "Defect Density", value: defectDensity === null ? "N/A" : defectDensity, note: "Bugs per 100 completed stories", subtitle: defectDensity === null ? "Density is unavailable because no completed stories are in scope" : `${qaDefectCount} distinct QA bugs ÷ ${completedStoryCount} completed stories × 100`, rows: defectAnalysisRows, tone: "blue" },
+    { title: "UAT Defects", value: qaUatDefects === undefined ? "N/A" : scopedUatRows.length, note: qaUatDefects === undefined ? "UAT data unavailable" : "Distinct bugs from the UAT Jira query", subtitle: qaUatDefects === undefined ? "UAT defect results are unavailable for this feed" : `${scopedUatRows.length} distinct UAT defects in the selected scope`, rows: scopedUatRows, tone: "sky" },
     { title: "Defect Leakage", value: qaLeakageDefects === undefined ? "N/A" : qaDefectCount ? `${defectLeakageRate}%` : "N/A", note: qaLeakageDefects === undefined ? "Configure the leakage Jira query" : `${leakedDefectCount} matched · ${scopedLeakageRows.length} query results`, subtitle: qaLeakageDefects === undefined ? "Configure JIRA_QA_LEAKAGE_DEFECT_JQL to enable this analysis" : `The leakage query returned ${scopedLeakageRows.length} distinct issues; ${leakedDefectCount} also match the main QA defect query. The rate is ${leakedDefectCount} ÷ ${qaDefectCount} QA defects.`, rows: scopedLeakageRows, tone: "violet" },
     { title: "Defect Resolution Rate", value: defectResolutionRate === null ? "N/A" : `${defectResolutionRate}%`, note: "Closed ÷ non-canceled defects", subtitle: defectResolutionRate === null ? "Resolution rate is unavailable because there are no non-canceled defects in scope" : `${completedDefectRows.length} closed ÷ ${resolutionDenominator} non-canceled defects × 100; canceled defects are excluded`, rows: resolutionScopeRows, tone: "teal" },
   ];
@@ -1170,7 +1167,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                     const allocated = jiraDays + totals.snow;
                     const difference = Math.round((capacity - allocated) * 1e8) / 1e8;
                     const utilization = difference < 0 ? "Overutilized" : difference > 0 ? "Underutilized" : "Fully allocated";
-                    const tone = difference < 0 ? "bg-red-100 text-red-800" : difference > 0 ? "bg-orange-100 text-orange-800" : "bg-green-100 text-green-800";
+                    const tone = difference < 0 ? "bg-orange-100 text-orange-800" : difference > 0 ? "bg-red-100 text-red-800" : "bg-green-100 text-green-800";
                     const adjustmentCell = (field: AdjustmentField, label: string) => {
                       if (!canEditCapacity || !selectedCapacitySprints.length) return displayDays(totals[field]);
                       if (selectedCapacitySprints.length === 1) return adjustmentInput(selectedCapacitySprints[0], row.name, field);
@@ -1193,7 +1190,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                         displayDays(capacity), displayDays(jiraDays), adjustmentCell("snow", "SNOW"),
                         displayDays(allocated), displayDays(loggedDays),
                         capacitySprintCount ? <span className={`inline-block rounded-lg px-1.5 py-1 text-xs font-semibold ${tone}`}>
-                          {difference > 0 ? "+" : ""}{displayDays(difference)} d<br />{utilization}
+                          {displayDays(Math.abs(difference))} d<br />{utilization}
                         </span> : "N/A"]
                         .map((value, index) => <td key={index} className="border-l border-slate-200 px-1.5 py-2 tabular-nums">{value}</td>)}
                     </tr>;
