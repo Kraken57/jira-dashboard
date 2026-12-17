@@ -2302,4 +2302,27 @@ resolver.define("getEvidence", async (req) => {
   }
 });
 
+const QA_ADJUSTMENT_PREFIX = "qa-capacity-adjustment:v1:";
+
+resolver.define("getQaCapacityAdjustments", async ({ context }) => {
+  if (!context.accountId) throw new Error("Sign in to view QA capacity adjustments.");
+  const results = await kvs.listByPrefix(QA_ADJUSTMENT_PREFIX);
+  return results.map(({ value }) => value);
+});
+
+resolver.define("saveQaCapacityAdjustment", async ({ context, payload }) => {
+  if (!context.accountId) throw new Error("Sign in to edit QA capacity adjustments.");
+  const { sprint, member, field, days } = payload ?? {};
+  if (typeof sprint !== "string" || !sprint.trim() || sprint.length > 500 ||
+      typeof member !== "string" || !member.trim() || member.length > 250 ||
+      (field !== "leave" && field !== "snow") ||
+      typeof days !== "number" || !Number.isFinite(days) || days < 0) {
+    throw new Error("Invalid QA capacity adjustment.");
+  }
+  // Each field has its own key so edits to Leave and SNOW cannot overwrite one another.
+  const id = createHash("sha256").update(JSON.stringify([sprint, member, field])).digest("hex");
+  await kvs.set(`${QA_ADJUSTMENT_PREFIX}${id}`, { sprint, member, field, days });
+  return { days };
+});
+
 export const handler = resolver.getDefinitions();

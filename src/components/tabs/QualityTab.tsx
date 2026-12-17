@@ -22,6 +22,30 @@ const QA_FILTER_DEFAULTS: FilterState = {
 const EMPTY_SPRINT_META: Record<string, SprintMeta> = {};
 const EMPTY_ITEMS: JiraWorkItem[] = [];
 
+type AdjustmentField = "leave" | "snow";
+type CapacityAdjustment = { sprint: string; member: string; field: AdjustmentField; days: number };
+type CapacityAdjustments = Record<string, Partial<Record<AdjustmentField, number>>>;
+
+const adjustmentKey = (sprint: string, member: string) => JSON.stringify([sprint, member]);
+
+function readLocalCapacityAdjustments(storageKey: string): CapacityAdjustments {
+  const stored: unknown = JSON.parse(window.localStorage.getItem(storageKey) ?? "{}");
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
+    throw new Error("Invalid local QA capacity storage.");
+  }
+  const saved: CapacityAdjustments = {};
+  for (const [key, entry] of Object.entries(stored)) {
+    if (!entry || typeof entry !== "object") continue;
+    for (const field of ["leave", "snow"] as const) {
+      const value: unknown = entry[field];
+      if (typeof value !== "number" && typeof value !== "string") continue;
+      const days = Number(value);
+      if (Number.isFinite(days) && days >= 0) (saved[key] ??= {})[field] = days;
+    }
+  }
+  return saved;
+}
+
 interface QualityTabProps {
   sprintMeta?: Record<string, SprintMeta>;
   qaCapacity?: QaCapacityData;
@@ -67,30 +91,40 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   // QA tab owns its filters: an in-tab pod filter independent from the shared
   // pod/quarter/sprint bar (which is hidden on this tab).
   const [capacityFilters, setCapacityFilters] = useState(QA_FILTER_DEFAULTS);
-  const [capacityAdjustments, setCapacityAdjustments] = useState<Record<string, { leave?: string; snow?: string }>>({});
-  const [loadedCapacityKey, setLoadedCapacityKey] = useState<string>();
+  const [capacityAdjustments, setCapacityAdjustments] = useState<CapacityAdjustments | null>(null);
   const [adjustmentEditor, setAdjustmentEditor] = useState<string | null>(null);
-  const [capacitySaveError, setCapacitySaveError] = useState(false);
-  const capacityStorageKey = `qa-capacity-days-v1:${jiraDomain || "local"}`;
+  const [capacityLoadStatus, setCapacityLoadStatus] = useState<"loading" | "error" | "ready">("loading");
+  const [capacitySaveError, setCapacitySaveError] = useState<string>();
+  // Reuse the original localhost key so existing test entries still load.
+  const localCapacityKey = `qa-capacity-days-v1:${jiraDomain || "local"}`;
   useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(capacityStorageKey);
-      setCapacityAdjustments(saved ? JSON.parse(saved) : {});
-    } catch {
-      setCapacityAdjustments({});
+    let active = true;
+
+    async function loadAdjustments(): Promise<CapacityAdjustments> {
+      if (window.self === window.top) return readLocalCapacityAdjustments(localCapacityKey);
+      const { invoke } = await import("@forge/bridge");
+      const response = await invoke<CapacityAdjustment[]>("getQaCapacityAdjustments");
+      const entries = Array.isArray(response) ? response : response?.body;
+      if (!Array.isArray(entries)) throw new Error("Invalid QA capacity storage response.");
+      const saved: CapacityAdjustments = {};
+      for (const { sprint, member, field, days } of entries) {
+        (saved[adjustmentKey(sprint, member)] ??= {})[field] = days;
+      }
+      return saved;
     }
-    setCapacitySaveError(false);
-    setLoadedCapacityKey(capacityStorageKey);
-  }, [capacityStorageKey]);
-  useEffect(() => {
-    if (loadedCapacityKey !== capacityStorageKey) return;
-    try {
-      window.localStorage.setItem(capacityStorageKey, JSON.stringify(capacityAdjustments));
-      setCapacitySaveError(false);
-    } catch {
-      setCapacitySaveError(true);
-    }
-  }, [capacityAdjustments, capacityStorageKey, loadedCapacityKey]);
+
+    void loadAdjustments().then((saved) => {
+      if (!active) return;
+      setCapacityAdjustments(saved);
+      setCapacityLoadStatus("ready");
+    }).catch((error) => {
+      if (!active) return;
+      console.error("Could not load QA capacity adjustments", error);
+      setCapacityLoadStatus("error");
+    });
+
+    return () => { active = false; };
+  }, [localCapacityKey]);
   const [defectFilters, setDefectFilters] = useState<Omit<FilterState, "sprintStatus"> & { sprintStatus: FilterState["sprintStatus"] | "unknown" }>(QA_FILTER_DEFAULTS);
   const [defectReporterSearch, setDefectReporterSearch] = useState("");
   const [selectedZephyrMember, setSelectedZephyrMember] = useState<string | null>(null);
@@ -572,7 +606,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
       descending(quarterOf(a), quarterOf(b)) || descending(a, b));
   const selectedCapacitySprints = capacitySprints.filter((id) => includes(capacityFilters.sprint, id));
   const selectedCapacitySprintIds = new Set(selectedCapacitySprints);
-  const canEditCapacity = loadedCapacityKey === capacityStorageKey;
+  const canEditCapacity = capacityAdjustments !== null;
   const matchesCapacity = (item: DefectPodFields, names: string[]) =>
     capacityPodMatches(item) && names.some((name) =>
       matchesCapacitySprint(name) && selectedCapacitySprintIds.has(sprintGroup(name)));
@@ -585,22 +619,46 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   const openSprintIds = new Set(selectedSourceSprints
     .filter((name) => sprintLifecycle(sprintMeta[name]) === "open").map(sprintGroup));
   const capacitySprintCount = selectedCapacitySprints.length - openSprintIds.size + Number(openSprintIds.size > 0);
-  type AdjustmentField = "leave" | "snow";
-  const adjustmentKey = (sprint: string, member: string) => JSON.stringify([sprint, member]);
   const adjustmentInput = (sprint: string, member: string, field: AdjustmentField) => {
     const key = adjustmentKey(sprint, member);
-    return <input type="number" min={0} step="any" inputMode="decimal"
+    const saved = capacityAdjustments?.[key]?.[field];
+    return <input key={`${key}:${field}`} type="number" min={0} step="any" inputMode="decimal"
       aria-label={`${field === "leave" ? "Leave" : "SNOW"} days for ${member}, ${sprintFilterLabel(sprint)} ${quarterOf(sprint)}`}
-      value={capacityAdjustments[key]?.[field] ?? ""} placeholder="0"
+      defaultValue={saved ?? ""} placeholder="0"
       className="w-14 max-w-full rounded border border-slate-300 bg-white px-1 py-1 text-center tabular-nums"
       onClick={(event) => event.stopPropagation()}
-      onChange={(event) => {
-        const value = event.currentTarget.value;
-        const days = Number(value);
-        if (!Number.isFinite(days) || days < 0) return;
-        setCapacityAdjustments((previous) => ({
-          ...previous, [key]: { ...previous[key], [field]: value },
-        }));
+      onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+      onBlur={async (event) => {
+        const input = event.currentTarget;
+        const days = Number(input.value);
+        if (!input.validity.valid || !Number.isFinite(days)) {
+          input.value = saved?.toString() ?? "";
+          setCapacitySaveError("Enter a valid number of days (zero or more).");
+          return;
+        }
+        if (days === (saved ?? 0)) return;
+        input.disabled = true;
+        setCapacitySaveError(undefined);
+        try {
+          if (window.self === window.top) {
+            const local = readLocalCapacityAdjustments(localCapacityKey);
+            (local[key] ??= {})[field] = days;
+            window.localStorage.setItem(localCapacityKey, JSON.stringify(local));
+            setCapacityAdjustments(local);
+          } else {
+            const { invoke } = await import("@forge/bridge");
+            await invoke("saveQaCapacityAdjustment", { sprint, member, field, days });
+            setCapacityAdjustments((previous) => ({
+              ...previous, [key]: { ...previous?.[key], [field]: days },
+            }));
+          }
+        } catch (error) {
+          console.error("Could not save QA capacity adjustment", error);
+          input.value = saved?.toString() ?? "";
+          setCapacitySaveError("Your edit could not be saved. Please try again.");
+        } finally {
+          input.disabled = false;
+        }
       }}
     />;
   };
@@ -1139,10 +1197,12 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
               onReset={() => { setCapacityFilters(QA_FILTER_DEFAULTS); setModal(null); }}
             />
             <p className="text-xs text-slate-600">
-              One day equals 8 hours. Open sprints share one 10-day capacity allowance. Leave and SNOW are saved per member and sprint in this browser.
+              One day equals 8 hours. Open sprints share one 10-day capacity allowance. Leave and SNOW are saved per member and sprint. Press Enter or leave the field to save.
               Select a combined value to edit its sprint entries.
             </p>
-            {capacitySaveError && <p role="alert" className="text-xs text-red-700">This browser could not save your leave and SNOW edits.</p>}
+            {capacityLoadStatus === "loading" && <p role="status" className="text-xs text-slate-600">Loading saved Leave and SNOW…</p>}
+            {capacityLoadStatus === "error" && <p role="alert" className="text-xs text-red-700">Could not load saved Leave and SNOW. Reload to try again.</p>}
+            {capacitySaveError && <p role="alert" className="text-xs text-red-700">{capacitySaveError}</p>}
             <div className="overflow-x-auto rounded-lg border border-slate-200">
               <table className="w-full text-center text-xs">
                 <thead className="bg-slate-100">
@@ -1159,7 +1219,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                 <tbody className="divide-y divide-slate-200">
                   {capacityRows.map((row) => {
                     const totalAdjustment = (field: AdjustmentField) => selectedCapacitySprints.reduce(
-                      (sum, sprint) => sum + Number(capacityAdjustments[adjustmentKey(sprint, row.name)]?.[field] || 0), 0);
+                      (sum, sprint) => sum + Number(capacityAdjustments?.[adjustmentKey(sprint, row.name)]?.[field] || 0), 0);
                     const totals = { leave: totalAdjustment("leave"), snow: totalAdjustment("snow") };
                     const capacity = baseDays - totals.leave;
                     const jiraDays = row.estimated / hoursPerDay;
@@ -1169,7 +1229,8 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                     const utilization = difference < 0 ? "Overutilized" : difference > 0 ? "Underutilized" : "Fully allocated";
                     const tone = difference < 0 ? "bg-red-100 text-red-800" : difference > 0 ? "bg-orange-100 text-orange-800" : "bg-green-100 text-green-800";
                     const adjustmentCell = (field: AdjustmentField, label: string) => {
-                      if (!canEditCapacity || !selectedCapacitySprints.length) return displayDays(totals[field]);
+                      if (!canEditCapacity) return "N/A";
+                      if (!selectedCapacitySprints.length) return displayDays(totals[field]);
                       if (selectedCapacitySprints.length === 1) return adjustmentInput(selectedCapacitySprints[0], row.name, field);
                       return <button type="button"
                         aria-label={`Edit ${label} for ${row.name}, ${displayDays(totals[field])} days total`}
@@ -1187,9 +1248,9 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                       </th>
                       {[row.work.length, row.complete, baseDays,
                         adjustmentCell("leave", "Holidays and Leave"),
-                        displayDays(capacity), displayDays(jiraDays), adjustmentCell("snow", "SNOW"),
-                        displayDays(allocated), displayDays(loggedDays),
-                        capacitySprintCount ? <span className={`inline-block rounded-lg px-1.5 py-1 text-xs font-semibold ${tone}`}>
+                        displayDays(canEditCapacity ? capacity : null), displayDays(jiraDays), adjustmentCell("snow", "SNOW"),
+                        displayDays(canEditCapacity ? allocated : null), displayDays(loggedDays),
+                        canEditCapacity && capacitySprintCount ? <span className={`inline-block rounded-lg px-1.5 py-1 text-xs font-semibold ${tone}`}>
                           {displayDays(Math.abs(difference))} d<br />{utilization}
                         </span> : "N/A"]
                         .map((value, index) => <td key={index} className="border-l border-slate-200 px-1.5 py-2 tabular-nums">{value}</td>)}
@@ -1205,8 +1266,9 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
 
       {adjustmentEditor && (
         <DetailModal title={`Leave and SNOW · ${adjustmentEditor}`}
-          subtitle="Enter days for each sprint. Changes save automatically in this browser."
+          subtitle="Enter days for each sprint. Press Enter or leave the field to save."
           onClose={() => setAdjustmentEditor(null)}>
+          {capacitySaveError && <p role="alert" className="p-2 text-xs text-red-700">{capacitySaveError}</p>}
           <table className="w-full text-center text-sm">
             <thead className="bg-slate-100">
               <tr><th scope="col" className="p-2 text-left">Sprint</th><th scope="col">Leave</th><th scope="col">SNOW</th></tr>
