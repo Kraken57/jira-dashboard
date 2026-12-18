@@ -210,8 +210,9 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
     (!defectReporterSearch.trim() || (issue.reporter || "Unassigned").toLowerCase().includes(defectReporterSearch.trim().toLowerCase()))
   );
   const uniqueIssues = (rows: IssueRow[]) => Array.from(new Map(rows.map((issue) => [issue.key, issue] as const)).values());
+  const uatDefectKeys = new Set(qaUatDefects?.map((issue) => issue.key));
   const defectRows = uniqueIssues((scopeAdditionalDefects(qaDefects) ?? [])
-    .filter((issue) => /^(bug|defect)$/i.test(issue.workType)));
+    .filter((issue) => /^(bug|defect)$/i.test(issue.workType) && !uatDefectKeys.has(issue.key)));
   const qaRoster = qaCapacity?.members ?? [];
   const normalizePerson = (name: string) => name.trim().toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const reporterByAlias = new Map<string, string>();
@@ -242,7 +243,8 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   const openDefectRows = defectAnalysisRows.filter((issue) => !isCompletedDefect(issue) && !isCancelledDefect(issue));
   const qaDefectCount = defectAnalysisRows.length;
   const scopedUatRows = uniqueIssues(uatDefectRows ?? []).filter((issue) => /^(bug|defect)$/i.test(issue.workType));
-  const scopedLeakageRows = uniqueIssues(leakageDefectRows ?? []).filter((issue) => /^(bug|defect)$/i.test(issue.workType));
+  const scopedLeakageRows = uniqueIssues(leakageDefectRows ?? []).filter((issue) =>
+    /^(bug|defect)$/i.test(issue.workType) && !uatDefectKeys.has(issue.key));
   const defectKeys = new Set(defectAnalysisRows.map((issue) => issue.key));
   const matchedLeakageRows = scopedLeakageRows.filter((issue) => defectKeys.has(issue.key));
   const leakedDefectCount = matchedLeakageRows.length;
@@ -276,11 +278,11 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
 
   const resolutionScopeRows = defectAnalysisRows.filter((issue) => !isCancelledDefect(issue));
   const defectMetricCards = [
-    { title: "Total Defects", value: qaDefectCount, note: "Distinct Jira bugs in this scope", subtitle: `${qaDefectCount} distinct bugs returned by the configured QA defect query`, rows: defectAnalysisRows, tone: "indigo" },
+    { title: "Total Defects", value: qaDefectCount, note: "QA bugs excluding UAT", subtitle: `${qaDefectCount} distinct QA bugs in the selected scope, excluding UAT defects`, rows: defectAnalysisRows, tone: "indigo" },
     { title: "Open Defects", value: openDefectRows.length, note: "Unresolved; includes reopened", subtitle: `${openDefectRows.length} bugs are not completed or canceled`, rows: openDefectRows, tone: "amber" },
     { title: "Closed Defects", value: completedDefectRows.length, note: "Completed, accepted, or resolved", subtitle: `${completedDefectRows.length} bugs have a completed Jira status`, rows: completedDefectRows, tone: "emerald" },
     { title: "Canceled Defects", value: cancelledDefectRows.length, note: "Canceled or rejected statuses", subtitle: `${cancelledDefectRows.length} bugs are canceled or rejected and excluded from the resolution-rate denominator`, rows: cancelledDefectRows, tone: "rose" },
-    { title: "Defect Density", value: defectDensity === null ? "N/A" : defectDensity, note: "Bugs per 100 completed stories", subtitle: defectDensity === null ? "Density is unavailable because no completed stories are in scope" : `${qaDefectCount} distinct QA bugs ÷ ${completedStoryCount} completed stories × 100`, rows: defectAnalysisRows, tone: "blue" },
+    { title: "Defect Density", value: defectDensity === null ? "N/A" : defectDensity, note: "QA bugs per 100 completed stories", subtitle: defectDensity === null ? "Density is unavailable because no completed stories are in scope" : `${qaDefectCount} distinct QA bugs ÷ ${completedStoryCount} completed stories × 100`, rows: defectAnalysisRows, tone: "blue" },
     { title: "UAT Defects", value: qaUatDefects === undefined ? "N/A" : scopedUatRows.length, note: qaUatDefects === undefined ? "UAT data unavailable" : "Distinct bugs from the UAT Jira query", subtitle: qaUatDefects === undefined ? "UAT defect results are unavailable for this feed" : `${scopedUatRows.length} distinct UAT defects in the selected scope`, rows: scopedUatRows, tone: "sky" },
     { title: "Defect Leakage", value: qaLeakageDefects === undefined ? "N/A" : qaDefectCount ? `${defectLeakageRate}%` : "N/A", note: qaLeakageDefects === undefined ? "Configure the leakage Jira query" : `${leakedDefectCount} matched · ${scopedLeakageRows.length} query results`, subtitle: qaLeakageDefects === undefined ? "Configure JIRA_QA_LEAKAGE_DEFECT_JQL to enable this analysis" : `The leakage query returned ${scopedLeakageRows.length} distinct issues; ${leakedDefectCount} also match the main QA defect query. The rate is ${leakedDefectCount} ÷ ${qaDefectCount} QA defects.`, rows: scopedLeakageRows, tone: "violet" },
     { title: "Defect Resolution Rate", value: defectResolutionRate === null ? "N/A" : `${defectResolutionRate}%`, note: "Closed ÷ non-canceled defects", subtitle: defectResolutionRate === null ? "Resolution rate is unavailable because there are no non-canceled defects in scope" : `${completedDefectRows.length} closed ÷ ${resolutionDenominator} non-canceled defects × 100; canceled defects are excluded`, rows: resolutionScopeRows, tone: "teal" },
@@ -1212,7 +1214,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                     <th colSpan={5} scope="colgroup" className="border-l border-slate-200 px-3 py-2">Allocation and utilization</th>
                   </tr>
                   <tr className="border-y border-slate-200">
-                    {["QA member", "Assigned", "Completed", "Base days", "Leave", "Capacity", "Jira estimate", "SNOW", "Allocated", "Logged", "Utilization"].map((label) =>
+                    {["QA member", "Assigned", "Completed", "Sprint Days", "Leave", "Capacity", "Jira estimate", "SNOW", "Allocated", "Logged", "Utilization"].map((label) =>
                       <th key={label} scope="col" className="border-l border-slate-200 px-1.5 py-2 first:border-l-0">{label}</th>)}
                   </tr>
                 </thead>
@@ -1251,7 +1253,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                         displayDays(canEditCapacity ? capacity : null), displayDays(jiraDays), adjustmentCell("snow", "SNOW"),
                         displayDays(canEditCapacity ? allocated : null), displayDays(loggedDays),
                         canEditCapacity && capacitySprintCount ? <span className={`inline-block rounded-lg px-1.5 py-1 text-xs font-semibold ${tone}`}>
-                          {displayDays(Math.abs(difference))} d<br />{utilization}
+                          {Math.round(Math.abs(difference))} d<br />{utilization}
                         </span> : "N/A"]
                         .map((value, index) => <td key={index} className="border-l border-slate-200 px-1.5 py-2 tabular-nums">{value}</td>)}
                     </tr>;

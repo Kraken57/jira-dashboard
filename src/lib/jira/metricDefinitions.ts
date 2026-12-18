@@ -63,13 +63,13 @@ const DEFINITIONS: Record<string, Omit<MetricInsight, "recent" | "trend">> = {
       "Compare with Completed. Look at the status and assignee filters to find where work is piling up.",
   },
   "Defect Density": {
-    what: "Distinct QA bugs per 100 completed stories in the selected pod scope.",
+    what: "Distinct QA bugs per 100 completed stories in the selected pod scope, excluding UAT defects.",
     formula: "Distinct QA bugs ÷ Completed stories × 100",
     howToCompare:
       "Lower is generally better. Compare pods over the same time scope; the value is N/A when there are no completed stories.",
   },
   "Total Defects": {
-    what: "Distinct Jira Bug issues returned by the configured QA defect query, filtered by selected pod and reporter search.",
+    what: "Distinct bugs returned by the QA defect query, excluding UAT defects, in the selected Quality filters.",
     formula: "Count of distinct Jira issue keys",
     howToCompare: "Use the open, closed, canceled, and reopened cards to understand the lifecycle mix of this total.",
   },
