@@ -11,15 +11,14 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
   deck.title = `${scope} · Sprint Performance`;
   deck.subject = "All-pod Jira sprint performance";
   const snapshot = new Date(feed.fetchedAt).toISOString().slice(0, 10);
+  const multiplePis = reports.length > 1;
+  const piColors = ["146C94", "537548"];
   const comparisonKeys = ["points", "sayDo", "velocity"] as const;
   const metrics = Object.entries(powerPointMetrics) as [PowerPointMetricKey, PowerPointMetric][];
   const combined = {
     ...reports[0],
     quarter: scope,
     pods: [...new Set(reports.flatMap((report) => report.pods))].sort(),
-    podEfficiency: reports.flatMap((report) => report.podEfficiency.map((row) => ({
-      ...row, pod: reports.length > 1 ? `PI ${report.pi} · ${row.pod}` : row.pod,
-    }))),
     sprints: reports.flatMap((report) => report.sprints.map((sprint) => ({
       ...sprint, label: reports.length > 1 ? `PI ${report.pi} · ${sprint.label}` : sprint.label,
     }))),
@@ -28,7 +27,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
     if (key === "points" || key === "sayDo" || key === "velocity") {
       return [{ key, metric: { ...metric, title: `${metric.title} · By Sprint` }, report: combined }];
     }
-    if (key === "efficiency") return [{ key, metric, report: combined }];
+    if (key === "efficiency") return [{ key, metric: multiplePis ? { ...metric, title: `${metric.title} · By Sprint` } : metric, report: combined }];
     return reports.map((report) => ({ key, metric, report }));
   });
   const slideCount = slides.length + comparisonKeys.length + 1;
@@ -56,11 +55,16 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
     ] : [];
     const isCoverage = key === "coverage";
     const isEfficiency = key === "efficiency";
+    const groupedBars = multiplePis && (key === "points" || key === "efficiency" || key === "velocity");
+    const splitSayDo = multiplePis && key === "sayDo";
+    const sprintLabels = [...new Set(reports.flatMap((entry) => entry.sprints.map((sprint) => sprint.label)))]
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const sprintsByPi = reports.map((entry) => new Map(entry.sprints.map((sprint) => [sprint.label, sprint])));
     const labels = isCoverage ? coverage.map((row) => row.pod)
-      : isEfficiency ? report.podEfficiency.map((row) => row.pod)
+      : isEfficiency && !groupedBars ? report.podEfficiency.map((row) => row.pod)
       : report.sprints.map((row) => row.label);
     const rawValues = isCoverage ? coverage.map((row) => row.done / row.total)
-      : isEfficiency ? report.podEfficiency.map((row) => row.hoursPerStoryPoint)
+      : isEfficiency && !groupedBars ? report.podEfficiency.map((row) => row.hoursPerStoryPoint)
       : report.sprints.map((row) => row.metrics[key]);
     const values = (raw: (number | null)[]) => {
       const result = new Array<number>(raw.length);
@@ -77,7 +81,16 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
       const average = available.reduce((sum, value) => sum + value, 0) / available.length;
       series.push({ name: "Sprint average", labels, values: labels.map(() => average) });
     }
-    const table = key === "points" ? [
+    const table = isEfficiency && groupedBars ? [
+      ["Sprint", ...reports.map((entry) => `${entry.quarter} · Hours / SP`)],
+      ...sprintLabels.map((label) => [label, ...sprintsByPi.map((sprints) => format(sprints.get(label)?.metrics.efficiency ?? null))]),
+    ] : key === "points" && groupedBars ? [
+      ["Sprint", ...reports.map((entry) => `${entry.quarter} · SP / people`)],
+      ...sprintLabels.map((label) => [label, ...sprintsByPi.map((sprints) => {
+        const stats = sprints.get(label)?.metrics;
+        return stats ? `${format(stats.pointsTotal)} / ${stats.pointsContributorCount}` : "N/A";
+      })]),
+    ] : key === "points" ? [
       ["Sprint", "Attributed SP", "Contributors", "Average SP / person"],
       ...report.sprints.map(({ label, metrics }) => [label, format(metrics.pointsTotal), String(metrics.pointsContributorCount), format(metrics.points)]),
     ] : isEfficiency ? [
@@ -107,7 +120,42 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
         showLegend: key === "sayDo",
         legendPos: "b" as const, displayBlanksAs: "gap" as const,
       };
-      slide.addChart(metric.chart === "line" ? deck.ChartType.line : deck.ChartType.bar, series, options);
+      if (groupedBars) {
+        const comparison = reports.map((entry, i) => ({
+          name: entry.quarter,
+          labels: sprintLabels,
+          values: values(sprintLabels.map((label) => sprintsByPi[i].get(label)?.metrics[key] ?? null)),
+        }));
+        slide.addChart(deck.ChartType.bar, comparison, {
+          ...options, chartColors: piColors, barDir: key === "velocity" ? "col" : "bar",
+          showLegend: true, legendFontSize: 10,
+          catAxisLabelFontSize: 10,
+        });
+      } else if (splitSayDo) {
+        const max = Math.max(1, ...available) * 1.05;
+        reports.forEach((entry, i) => {
+          const x = 0.55 + i * 4.12;
+          const sprintNames = entry.sprints.map((sprint) => sprint.label);
+          const ratios = entry.sprints.map((sprint) => sprint.metrics.sayDo);
+          const valid = ratios.filter((value): value is number => value !== null);
+          slide.addText(entry.quarter, { ...regular, x, y: 1.67, w: 4, h: 0.28, fontSize: 13, bold: true });
+          if (!valid.length) {
+            slide.addText("N/A · No closed sprints with committed points", {
+              ...regular, x, y: 3.05, w: 3.9, h: 0.6, fontSize: 13, align: "center",
+            });
+            return;
+          }
+          const average = valid.reduce((sum, value) => sum + value, 0) / valid.length;
+          slide.addChart(deck.ChartType.line, [
+            { name: "Sprint Say/Do", labels: sprintNames, values: values(ratios) },
+            { name: "PI average", labels: sprintNames, values: sprintNames.map(() => average) },
+          ], { ...options, x, y: 2, w: 4, h: 4.55, valAxisMaxVal: max,
+            catAxisLabelFontSize: 9, valAxisLabelFontSize: 9, showValAxisTitle: i === 0,
+            chartColors: [piColors[i], "B56A29"], legendFontSize: 9 });
+        });
+      } else {
+        slide.addChart(metric.chart === "line" ? deck.ChartType.line : deck.ChartType.bar, series, options);
+      }
     } else {
       slide.addText("N/A — No reportable values", { ...regular, x: 0.55, y: 2.7, w: 8.2, h: 0.5, align: "center", fontSize: 18 });
     }
@@ -132,7 +180,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
         ...regular, x: 0.78, y: 6.57, w: 7.72, h: 0.23, fontSize: 9, color: muted,
       });
     }
-    if (isEfficiency) {
+    if (isEfficiency && !groupedBars) {
       slide.addText("¹ Totals include contributors with both logged hours and attributed points.", {
         ...regular, x: 0.78, y: 6.57, w: 7.72, h: 0.23, fontSize: 9, color: muted,
       });
@@ -167,6 +215,16 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
       const mostRemaining = [...coverage].sort((a, b) => (b.total - b.done) - (a.total - a.done))[0];
       takeaway = `${mostRemaining.pod} has the most unfinished QA work: ${mostRemaining.total - mostRemaining.done} of ${mostRemaining.total} items.`;
       actions.coverage = `Review the unfinished items with ${mostRemaining.pod} and agree who will complete them.`;
+    } else if (splitSayDo) {
+      takeaway = reports.map((entry) => {
+        const ratios = entry.sprints.flatMap((sprint) => sprint.metrics.sayDo ?? []);
+        const average = ratios.length ? ratios.reduce((sum, ratio) => sum + ratio, 0) / ratios.length : null;
+        return `PI ${entry.pi} average: ${format(average)}`;
+      }).join(" · ");
+      actions.sayDo = "Compare each sprint with its own PI average, then review the committed and delivered points.";
+    } else if (groupedBars && highest) {
+      takeaway = `${highest.label} recorded the highest value, ${format(highest.value)} ${metric.unit}.`;
+      if (isEfficiency) actions.efficiency = "Check logged hours for both selected PIs before comparing hours per point.";
     } else if (isEfficiency && highest && lowest) {
       takeaway = highest.value === lowest.value
         ? `The reportable pods recorded ${format(highest.value)} hours per point.`
@@ -178,7 +236,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
       if (highest) actions.density = `Use the table to review the bug counts and story volume behind ${highest.label}.`;
     }
     const sections = [
-      { label: "How it’s calculated", body: metric.formula, y: 1.88, h: 1.55 },
+      { label: "How it’s calculated", body: isEfficiency && groupedBars ? "Sprint hours per SP = 1 ÷ mean of contributors’ positive attributed SP per logged hour." : metric.formula, y: 1.88, h: 1.55 },
       { label: "Report scope", body: isCoverage
         ? pi === 3 ? "Sprint 4 · supplied QA work-item counts" : "Closed sprints · QA work-item counts unavailable"
         : [report === combined && reports.length > 1 ? "PI 4 closed sprints" : pi === 4 ? "Closed sprints" : "", report.pods.join(", ")].filter(Boolean).join(" · ") || "N/A", y: 3.83, h: 0.42 },
@@ -195,7 +253,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
     slide.addText(`${index + 1} / ${slideCount}`, {
       ...regular, x: 11.7, y: 7.03, w: 1.08, h: 0.22, align: "right", fontSize: 10, color: muted,
     });
-    slide.addNotes(`Calculation: ${metric.formula}${key === "rejection" ? "\n" + metric.review : ""}`);
+    slide.addNotes(`Calculation: ${sections[0].body}${key === "rejection" ? "\n" + metric.review : ""}`);
   });
 
   const reportSlide = (title: string, index: number) => {
@@ -253,7 +311,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
   const enhancements = topEnhancements(reports);
   const sla = reportSlide("Enhancement Build Efforts — SLA < 160 hrs", slideCount);
   const limit = enhancementSlaHours;
-  const chartX = 4.25, chartW = 4.68, chartY = 1.89, rowH = 0.28;
+  const chartX = 2.0, chartW = 6.93, chartY = 1.89, rowH = 0.28;
   const maximum = Math.ceil(Math.max(limit, ...enhancements.map((row) => row.hours)) / limit) * limit;
   const scale = (hours: number) => chartX + hours / maximum * chartW;
   const excess = enhancements.filter((row) => row.hours >= limit);
@@ -263,7 +321,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
   enhancements.forEach((row, i) => {
     const y = chartY + i * rowH;
     const color = row.hours >= limit ? "F3BCBC" : "B9DFC5";
-    sla.addText(`${row.key} · ${row.summary}`, { x: 0.55, y, w: 3.6, h: 0.25, fontSize: 10, fit: "shrink", margin: 0, color: "142F4C" });
+    sla.addText(row.key, { x: 0.55, y, w: 1.35, h: 0.25, fontSize: 10, fit: "shrink", margin: 0, color: "142F4C" });
     if (row.hours > 0) sla.addShape(deck.ShapeType.rect, { x: chartX, y: y + 0.03, w: scale(row.hours) - chartX, h: 0.18, fill: { color }, line: { transparency: 100 } });
     sla.addText(String(row.hours), { x: scale(row.hours) + 0.04, y, w: 0.53, h: 0.25, fontSize: 9, margin: 0, color: "142F4C" });
   });
@@ -277,7 +335,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
   }
   if (!excess.length) sla.addText("No displayed features reached the limit.", { x: 9.52, y: 1.94, w: 3.25, h: 0.45, fontSize: 11, margin: 0 });
   excess.forEach((row, i) => {
-    sla.addText(`${row.key} · ${(row.hours / limit).toFixed(1)}× · ${row.summary}`, {
+    sla.addText(`${row.key} · ${(row.hours / limit).toFixed(1)}×`, {
       x: 9.52, y: chartY + i * rowH, w: 3.25, h: 0.25, fontSize: 9, fit: "shrink",
       margin: 0.03, color: "821D25", fill: { color: "FCE8E8" },
     });
