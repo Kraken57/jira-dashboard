@@ -1,3 +1,4 @@
+import { featureDelivery, getProjectType } from "@/lib/jira/featureDelivery";
 import { commonizeSprints, computeDashboardData, sprintLifecycle } from "@/lib/jira/metricsEngine";
 import type { DashboardFilters, IssueRow, RawFeedPayload } from "@/lib/jira/types";
 
@@ -65,7 +66,7 @@ function sprintMetrics(
     pointsTotal: totalAttributedPoints,
     pointsContributorCount: contributingPeople.length,
     efficiency: pointsPerHour === null ? null : 1 / pointsPerHour,
-    sayDo: closed && committed > 0 ? delivered / committed : null,
+    sayDo: closed && committed > 0 ? (data.delivery.done[0] ?? 0) / committed : null,
     velocity: delivered,
     density: qa && stories.length > 0 ? qa.length / stories.length * 100 : null,
     coverage: null,
@@ -77,28 +78,43 @@ function sprintMetrics(
 }
 
 export type PowerPointPi = 3 | 4;
+export const enhancementSlaHours = 160;
+
+export function reportFilters(quarter: string, pi: PowerPointPi): DashboardFilters {
+  return { ...allScope, quarterId: quarter, sprintStatus: pi === 4 ? "closed" : "all" };
+}
 
 export function buildPowerPointReport(feed: RawFeedPayload, pi: PowerPointPi = 3) {
   const items = feed.items.filter((item) => !/^cancel{1,2}ed$/i.test(item.status.trim()));
   const allSprints = commonizeSprints(items, feed.sprintMeta, allScope);
   const quarter = allSprints.items.flatMap((item) => item.sprints.map((sprint) => sprint.split("::")[2]))
     .filter((id) => /^CY\d{2} PI\.[34]$/.test(id) && id.endsWith(`.${pi}`)).sort().at(-1);
-  if (!quarter) return { quarter: `PI${pi}`, pods: [], podEfficiency: [], sprints: [] };
+  if (!quarter) return { quarter: `PI${pi}`, pods: [], podMetrics: [], podEfficiency: [], sprints: [], enhancements: [] };
 
-  const filters: DashboardFilters = { ...allScope, quarterId: quarter, sprintStatus: pi === 4 ? "closed" : "all" };
+  const filters = reportFilters(quarter, pi);
   const { aliases, meta, items: grouped } = commonizeSprints(items, feed.sprintMeta, filters);
   const scope = computeDashboardData(feed.items, filters, feed.sprintMeta, feed.config);
   const sprints = scope.sprints.filter((sprint) => sprint.id.split("::")[2] === quarter);
   const sprintIds = new Set(sprints.map((sprint) => sprint.id));
   const pods = [...new Set(grouped.filter((item) => item.sprints.some((id) => sprintIds.has(id)))
     .map((item) => item.podKey).filter(Boolean))].sort();
-  const podEfficiency = pods.map((pod) => {
+  const podMetrics = pods.map((pod) => {
     const podData = computeDashboardData(feed.items, { ...filters, podId: pod }, feed.sprintMeta, feed.config);
     const people = (podData.diagnosis.individualContribution?.people ?? [])
       .filter((person) => person.name !== "Unassigned");
     const pointsPerHour = positiveMean(people.map((person) => person.efficiency));
     const eligible = people.filter((person) => (person.efficiency ?? 0) > 0);
-    return { pod,
+    const closed = sprints.reduce((totals, sprint) => {
+      if (sprintLifecycle(meta[sprint.id]) !== "closed") return totals;
+      const delivered = computeDashboardData(feed.items,
+        { ...filters, podId: pod, sprintId: sprint.id, sprintStatus: "closed" }, feed.sprintMeta, feed.config);
+      totals.committed += delivered.delivery.committed[0] ?? 0;
+      totals.delivered += delivered.delivery.done[0] ?? 0;
+      return totals;
+    }, { committed: 0, delivered: 0 });
+    const metrics = sprintMetrics(podData, false, undefined, undefined);
+    return { pod, ...metrics, ...closed,
+      sayDo: closed.committed > 0 ? closed.delivered / closed.committed : null,
       loggedHours: eligible.reduce((sum, person) => sum + person.loggedEffortHours, 0),
       points: eligible.reduce((sum, person) => sum + person.attributedStoryPoints, 0),
       hoursPerStoryPoint: pointsPerHour === null ? null : 1 / pointsPerHour };
@@ -126,13 +142,22 @@ export function buildPowerPointReport(feed: RawFeedPayload, pi: PowerPointPi = 3
   return {
     quarter,
     pods,
-    podEfficiency,
+    podMetrics,
+    podEfficiency: podMetrics,
+    enhancements: (scope.podFeatureList ?? []).flatMap((row) => {
+      const feature = items.find((item) => item.key === row.key);
+      if (!feature || getProjectType(row.fixVersions?.length ? row.fixVersions : feature.fixVersions) !== "ENH") return [];
+      const delivery = featureDelivery(feature, feed.items, feed.config.doneStatuses);
+      return delivery.status === "Delivered" ? [{ key: row.key, summary: row.summary, hours: delivery.hours }] : [];
+    }),
     sprints: sprints.map((sprint) => {
       const data = computeDashboardData(feed.items, { ...filters, sprintId: sprint.id }, feed.sprintMeta, feed.config);
       const bugs = qa && [...(qa.get(sprint.id)?.values() ?? [])];
       const stories = data.issueList.filter((issue) => /^story$/i.test(issue.workType));
       return {
         label: sprint.id.split("::")[0],
+        committed: data.delivery.committed[0] ?? 0,
+        delivered: data.delivery.done[0] ?? 0,
         dates: sprint.sub,
         bugStoryCountsByPod: Object.fromEntries(pods.map((pod) => {
           const count = stories.filter((story) => story.podKey === pod).length;
@@ -143,4 +168,17 @@ export function buildPowerPointReport(feed: RawFeedPayload, pi: PowerPointPi = 3
       };
     }),
   };
+}
+
+
+export function topEnhancements(reports: ReturnType<typeof buildPowerPointReport>[]) {
+  const features = new Map<string, ReturnType<typeof buildPowerPointReport>["enhancements"][number] & { quarters: string[] }>();
+  for (const report of reports) {
+    for (const feature of report.enhancements) {
+      const previous = features.get(feature.key);
+      if (previous) previous.quarters.push(report.quarter);
+      else features.set(feature.key, { ...feature, quarters: [report.quarter] });
+    }
+  }
+  return [...features.values()].sort((a, b) => b.hours - a.hours || a.key.localeCompare(b.key)).slice(0, 16);
 }

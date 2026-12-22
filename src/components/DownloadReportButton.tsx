@@ -14,24 +14,22 @@ interface DownloadReportButtonProps {
 export function DownloadReportButton({ feed, disabled = false, zephyrLoading = false }: DownloadReportButtonProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState<"Excel" | "PowerPoint" | null>(null);
-  const [pi, setPi] = useState<PowerPointPi>(3);
+  const [pis, setPis] = useState<PowerPointPi[]>([3]);
   const [error, setError] = useState("");
 
   const download = async (format: "Excel" | "PowerPoint") => {
-    if (!feed || busy || disabled) return;
+    if (!feed || !pis.length || busy || disabled) return;
     if (format === "PowerPoint" && zephyrLoading) return;
     setBusy(format);
     setError("");
     try {
-      if (format === "Excel") {
-        const { downloadExcelReport } = await import("@/lib/reports/downloadExcel");
-        await downloadExcelReport(feed);
-      } else {
-        const { downloadPowerPointReport } = await import("@/lib/reports/downloadPowerPoint");
-        if (!await downloadPowerPointReport(feed, pi)) {
-          setError("No closed PI 4 sprints are available in the Jira data.");
-          return;
-        }
+      const selection = [...pis].sort();
+      const saved = format === "Excel"
+        ? await (await import("@/lib/reports/downloadExcel")).downloadExcelReport(feed, selection)
+        : await (await import("@/lib/reports/downloadPowerPoint")).downloadPowerPointReport(feed, selection);
+      if (!saved) {
+        setError("One or more selected PIs have no reportable sprints. PI 4 requires closed sprints.");
+        return;
       }
       dialog.current?.close();
     } catch (cause) {
@@ -78,25 +76,27 @@ export function DownloadReportButton({ feed, disabled = false, zephyrLoading = f
           <button type="button" aria-label="Close" disabled={Boolean(busy)} onClick={() => dialog.current?.close()}
             className="rounded px-2 py-1 text-jira-text-muted hover:bg-slate-100 disabled:opacity-50">×</button>
         </div>
-        <label className="mb-3 block text-sm font-semibold">
-          PowerPoint PI
-          <select value={pi} disabled={Boolean(busy)}
-            onChange={(event) => {
-              setPi(event.target.value === "4" ? 4 : 3);
-              setError("");
-            }}
-            className="mt-1 block w-full rounded-lg border border-jira-border bg-white px-3 py-2">
-            <option value={3}>PI 3</option>
-            <option value={4}>PI 4 · Closed sprints</option>
-          </select>
-        </label>
+        <fieldset disabled={Boolean(busy)} className="mb-4 grid gap-2">
+          <legend className="mb-2 text-sm font-semibold">Program increments</legend>
+          {([3, 4] as const).map((pi) => (
+            <label key={pi} className="flex cursor-pointer items-center gap-2 rounded-lg border border-jira-border px-3 py-2 text-sm">
+              <input type="checkbox" checked={pis.includes(pi)} className="accent-jira-blue"
+                onChange={(event) => {
+                  const checked = event.currentTarget.checked;
+                  setPis((current) => checked ? [...current, pi] : current.filter((value) => value !== pi));
+                  setError("");
+                }} />
+              PI {pi}{pi === 4 ? " · Closed sprints" : ""}
+            </label>
+          ))}
+        </fieldset>
         <div className="grid gap-2">
           {([
-            ["Excel", "All dashboard data · .xlsx"],
-            ["PowerPoint", zephyrLoading ? "Loading Zephyr test data…" : `PI ${pi} · Eight KPI slides · .pptx`],
+            ["Excel", "One workbook for the selected PIs · .xlsx"],
+            ["PowerPoint", zephyrLoading ? "Loading Zephyr test data…" : "One deck for the selected PIs · .pptx"],
           ] as const).map(([format, description]) => (
             <button key={format} type="button" onClick={() => void download(format)}
-              disabled={!feed || disabled || Boolean(busy) || (format === "PowerPoint" && zephyrLoading)}
+              disabled={!feed || !pis.length || disabled || Boolean(busy) || (format === "PowerPoint" && zephyrLoading)}
               className="rounded-lg border border-jira-border px-4 py-3 text-left hover:border-jira-blue hover:bg-jira-blue-bg disabled:opacity-50">
               <span className="block font-semibold">{format}</span>
               <span className="block text-sm text-jira-text-muted">{description}</span>

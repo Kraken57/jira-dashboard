@@ -1,5 +1,14 @@
 import { JiraWorkItem } from "./types";
 
+export function getProjectType(fixVersions?: string[]): "ENH" | "PRJ" | "None" {
+  const versions = (fixVersions || []).map((version) => version.trim()).filter(Boolean);
+  if (!versions.length) return "None";
+  const isEnhancement = versions.some((version) =>
+    version.toLocaleLowerCase().replace(/[\s-]/g, "") === "enhancementsenterpriseservices"
+  );
+  return isEnhancement ? "ENH" : "PRJ";
+}
+
 export function featureDelivery(feature: JiraWorkItem, items: JiraWorkItem[], doneStatuses: string[], now = Date.now()) {
   const byKey = new Map(items.map((item) => [item.key, item]));
   const belongsTo = (item: JiraWorkItem, key: string) => {

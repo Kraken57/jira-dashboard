@@ -1,19 +1,39 @@
 import type { RawFeedPayload } from "@/lib/jira/types";
-import { buildPowerPointReport, powerPointMetrics, type PowerPointMetric, type PowerPointMetricKey, type PowerPointPi } from "./powerPointMetrics";
+import { buildPowerPointReport, enhancementSlaHours, powerPointMetrics, topEnhancements, type PowerPointMetric, type PowerPointMetricKey, type PowerPointPi } from "./powerPointMetrics";
 
-export async function downloadPowerPointReport(feed: RawFeedPayload, pi: PowerPointPi = 3) {
+export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerPointPi[]) {
+  const reports = pis.map((pi) => ({ ...buildPowerPointReport(feed, pi), pi }));
+  if (!reports.length || reports.some((report) => !report.sprints.length)) return false;
   const { default: PptxGenJS } = await import("pptxgenjs");
-  const report = buildPowerPointReport(feed, pi);
-  if (pi === 4 && !report.sprints.length) return false;
   const deck = new PptxGenJS();
   deck.layout = "LAYOUT_WIDE";
-  deck.title = `${report.quarter} · Sprint Performance`;
+  const scope = reports.map((report) => report.quarter).join(" + ");
+  deck.title = `${scope} · Sprint Performance`;
   deck.subject = "All-pod Jira sprint performance";
   const snapshot = new Date(feed.fetchedAt).toISOString().slice(0, 10);
-
-  const metrics: [PowerPointMetricKey, PowerPointMetric][] = Object.entries(powerPointMetrics) as
-    [PowerPointMetricKey, PowerPointMetric][];
-  metrics.forEach(([key, metric], index) => {
+  const comparisonKeys = ["points", "sayDo", "velocity"] as const;
+  const metrics = Object.entries(powerPointMetrics) as [PowerPointMetricKey, PowerPointMetric][];
+  const combined = {
+    ...reports[0],
+    quarter: scope,
+    pods: [...new Set(reports.flatMap((report) => report.pods))].sort(),
+    podEfficiency: reports.flatMap((report) => report.podEfficiency.map((row) => ({
+      ...row, pod: reports.length > 1 ? `PI ${report.pi} · ${row.pod}` : row.pod,
+    }))),
+    sprints: reports.flatMap((report) => report.sprints.map((sprint) => ({
+      ...sprint, label: reports.length > 1 ? `PI ${report.pi} · ${sprint.label}` : sprint.label,
+    }))),
+  };
+  const slides = metrics.flatMap<{ key: PowerPointMetricKey; metric: PowerPointMetric; report: typeof combined }>(([key, metric]) => {
+    if (key === "points" || key === "sayDo" || key === "velocity") {
+      return [{ key, metric: { ...metric, title: `${metric.title} · By Sprint` }, report: combined }];
+    }
+    if (key === "efficiency") return [{ key, metric, report: combined }];
+    return reports.map((report) => ({ key, metric, report }));
+  });
+  const slideCount = slides.length + comparisonKeys.length + 1;
+  slides.forEach(({ key, metric, report }, index) => {
+    const { pi } = report;
     const slide = deck.addSlide();
     const navy = "142F4C";
     const muted = "52657A";
@@ -23,7 +43,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pi: PowerPo
       ...regular, x: 0.55, y: 0.43, w: 12.2, h: 0.25, fontSize: 12, bold: true, color: "185C85",
     });
     slide.addText(metric.title, {
-      ...regular, x: 0.55, y: 0.78, w: 12.2, h: 0.62, fontSize: 30, bold: true,
+      ...regular, x: 0.55, y: 0.78, w: 12.2, h: 0.62, fontSize: 27, bold: true, fit: "shrink",
     });
     slide.addShape(deck.ShapeType.rect, {
       x: 9.02, y: 1.65, w: 3.77, h: 5.1, fill: { color: "EFF5FA" }, line: { color: "EFF5FA" },
@@ -61,7 +81,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pi: PowerPo
       ["Sprint", "Attributed SP", "Contributors", "Average SP / person"],
       ...report.sprints.map(({ label, metrics }) => [label, format(metrics.pointsTotal), String(metrics.pointsContributorCount), format(metrics.points)]),
     ] : isEfficiency ? [
-      ["Pod", "Logged hours¹", "Attributed SP¹", "Hours / SP"],
+      [reports.length > 1 ? "PI and pod" : "Pod", "Logged hours¹", "Attributed SP¹", "Hours / SP"],
       ...report.podEfficiency.map((row) => [row.pod, format(row.loggedHours), format(row.points), format(row.hoursPerStoryPoint)]),
     ] : isCoverage ? [
       ["Pod", "Completed", "Total", "Coverage"],
@@ -161,7 +181,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pi: PowerPo
       { label: "How it’s calculated", body: metric.formula, y: 1.88, h: 1.55 },
       { label: "Report scope", body: isCoverage
         ? pi === 3 ? "Sprint 4 · supplied QA work-item counts" : "Closed sprints · QA work-item counts unavailable"
-        : [pi === 4 ? "Closed sprints" : "", report.pods.join(", ")].filter(Boolean).join(" · ") || "N/A", y: 3.83, h: 0.42 },
+        : [report === combined && reports.length > 1 ? "PI 4 closed sprints" : pi === 4 ? "Closed sprints" : "", report.pods.join(", ")].filter(Boolean).join(" · ") || "N/A", y: 3.83, h: 0.42 },
       { label: "Key takeaways", body: takeaway, y: 4.61, h: 0.54 },
       { label: "Suggested action", body: actions[key], y: 5.62, h: 0.66 },
     ];
@@ -172,14 +192,100 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pi: PowerPo
     slide.addText(key === "coverage" && pi === 3 ? "Source · supplied Sprint 4 counts" : `Jira snapshot · ${snapshot}`, {
       ...regular, x: 0.55, y: 7.03, w: 9, h: 0.22, fontSize: 10, color: muted,
     });
-    slide.addText(`${index + 1} / ${metrics.length}`, {
+    slide.addText(`${index + 1} / ${slideCount}`, {
       ...regular, x: 11.7, y: 7.03, w: 1.08, h: 0.22, align: "right", fontSize: 10, color: muted,
     });
     slide.addNotes(`Calculation: ${metric.formula}${key === "rejection" ? "\n" + metric.review : ""}`);
   });
 
+  const reportSlide = (title: string, index: number) => {
+    const slide = deck.addSlide();
+    slide.background = { color: "FFFFFF" };
+    slide.addText(scope, { x: 0.55, y: 0.4, w: 12.2, h: 0.25, fontSize: 12, bold: true, color: "185C85", margin: 0 });
+    slide.addText(title, { x: 0.55, y: 0.77, w: 12.2, h: 0.58, fontSize: 27, bold: true, color: "142F4C", margin: 0, fit: "shrink" });
+    slide.addText(`Jira snapshot · ${snapshot}`, { x: 0.55, y: 7.03, w: 9, h: 0.22, fontSize: 10, color: "52657A", margin: 0 });
+    slide.addText(`${index} / ${slideCount}`, { x: 11.7, y: 7.03, w: 1.08, h: 0.22, align: "right", fontSize: 10, color: "52657A", margin: 0 });
+    return slide;
+  };
+  comparisonKeys.forEach((key, index) => {
+    const metric = powerPointMetrics[key];
+    const slide = reportSlide(`${metric.title} · By PI and Pod`, slides.length + index + 1);
+    const formula = key === "sayDo" ? "Closed-sprint delivered SP ÷ committed SP × 100 across the PI."
+      : key === "points" ? "Total attributed SP ÷ distinct contributors with attributed SP in the pod and PI."
+      : metric.formula;
+    const pods = combined.pods;
+    const values = reports.flatMap((report) => report.podMetrics.flatMap((row) => row[key] ?? []));
+    const max = Math.max(1, ...values) * 1.08;
+    const panelWidth = 12.15 / reports.length;
+    reports.forEach((report, i) => {
+      const x = 0.55 + i * panelWidth;
+      const byPod = new Map(report.podMetrics.map((row) => [row.pod, row]));
+      slide.addText(report.quarter, { x, y: 1.52, w: panelWidth - 0.25, h: 0.25, bold: true, fontSize: 14, color: "142F4C", margin: 0 });
+      const data = new Array<number>(pods.length);
+      pods.forEach((pod, j) => {
+        const value = byPod.get(pod)?.[key];
+        if (value != null) data[j] = value;
+      });
+      slide.addChart(deck.ChartType.bar, [{ name: metric.unit, labels: pods, values: data }],
+        { x, y: 1.85, w: panelWidth - 0.2, h: key === "points" ? 2.9 : 4.3, barDir: "col",
+          chartColors: [i === 0 ? "146C94" : "537548"], valAxisMinVal: 0, valAxisMaxVal: max,
+          valAxisLabelFormatCode: key === "sayDo" ? "0%" : "0.##", catAxisLabelFontSize: 9,
+          showLegend: false, displayBlanksAs: "gap" });
+      if (key === "points") {
+        const height = Math.min(0.2, 1.68 / (pods.length + 1));
+        const rows = [["Pod", "Attributed SP", "People", "SP / person"], ...pods.map((pod) => {
+          const row = byPod.get(pod);
+          return [pod, row?.pointsTotal?.toFixed(1) ?? "N/A", String(row?.pointsContributorCount ?? "N/A"), row?.points?.toFixed(1) ?? "N/A"];
+        })];
+        rows.forEach((row, r) => row.forEach((cell, c) => slide.addText(cell, {
+          x: x + c * (panelWidth - 0.2) / 4, y: 4.84 + r * height, w: (panelWidth - 0.2) / 4, h: height,
+          fontSize: 9, margin: 0, align: "center", fit: "shrink", bold: r === 0,
+          color: r === 0 ? "FFFFFF" : "142F4C", fill: { color: r === 0 ? "185C85" : r % 2 ? "EFF5FA" : "FFFFFF" },
+        })));
+      }
+    });
+    slide.addText(`${formula} Missing pod values are N/A.`, {
+      x: 0.55, y: 6.65, w: 12.15, h: 0.2, fontSize: 10, color: "52657A", margin: 0, fit: "shrink",
+    });
+    slide.addNotes(formula);
+  });
+
+  const enhancements = topEnhancements(reports);
+  const sla = reportSlide("Enhancement Build Efforts — SLA < 160 hrs", slideCount);
+  const limit = enhancementSlaHours;
+  const chartX = 4.25, chartW = 4.68, chartY = 1.89, rowH = 0.28;
+  const maximum = Math.ceil(Math.max(limit, ...enhancements.map((row) => row.hours)) / limit) * limit;
+  const scale = (hours: number) => chartX + hours / maximum * chartW;
+  const excess = enhancements.filter((row) => row.hours >= limit);
+  sla.addText("Delivered enhancements · logged hours", { x: 0.55, y: 1.5, w: 8.4, h: 0.22, fontSize: 13, bold: true, color: "142F4C", margin: 0 });
+  sla.addText("At or above the SLA limit", { x: 9.52, y: 1.5, w: 3.25, h: 0.22, fontSize: 13, bold: true, color: "821D25", margin: 0 });
+  if (!enhancements.length) sla.addText("No delivered enhancements in the selected PIs.", { x: 0.55, y: 2.1, w: 8, h: 0.4, fontSize: 15 });
+  enhancements.forEach((row, i) => {
+    const y = chartY + i * rowH;
+    const color = row.hours >= limit ? "F3BCBC" : "B9DFC5";
+    sla.addText(`${row.key} · ${row.summary}`, { x: 0.55, y, w: 3.6, h: 0.25, fontSize: 10, fit: "shrink", margin: 0, color: "142F4C" });
+    if (row.hours > 0) sla.addShape(deck.ShapeType.rect, { x: chartX, y: y + 0.03, w: scale(row.hours) - chartX, h: 0.18, fill: { color }, line: { transparency: 100 } });
+    sla.addText(String(row.hours), { x: scale(row.hours) + 0.04, y, w: 0.53, h: 0.25, fontSize: 9, margin: 0, color: "142F4C" });
+  });
+  if (enhancements.length) {
+    const axisY = chartY + enhancements.length * rowH;
+    sla.addShape(deck.ShapeType.line, { x: chartX, y: axisY, w: chartW, h: 0, line: { color: "52657A", width: 1 } });
+    sla.addShape(deck.ShapeType.line, { x: scale(limit), y: chartY - 0.05, w: 0, h: axisY - chartY + 0.05, line: { color: "821D25", width: 1.3, dashType: "dash" } });
+    for (const tick of new Set([0, limit, maximum])) {
+      sla.addText(`${tick} hrs`, { x: scale(tick) - 0.33, y: axisY + 0.06, w: 0.66, h: 0.19, align: "center", fontSize: 9, margin: 0, color: tick === limit ? "821D25" : "52657A", bold: tick === limit });
+    }
+  }
+  if (!excess.length) sla.addText("No displayed features reached the limit.", { x: 9.52, y: 1.94, w: 3.25, h: 0.45, fontSize: 11, margin: 0 });
+  excess.forEach((row, i) => {
+    sla.addText(`${row.key} · ${(row.hours / limit).toFixed(1)}× · ${row.summary}`, {
+      x: 9.52, y: chartY + i * rowH, w: 3.25, h: 0.25, fontSize: 9, fit: "shrink",
+      margin: 0.03, color: "821D25", fill: { color: "FCE8E8" },
+    });
+  });
+  sla.addNotes("Effort uses logged hours from child stories and subtasks in Feature Predictability. The multiple equals logged hours divided by 160.");
+
   await deck.writeFile({
-    fileName: `jira-sprint-performance-${report.quarter.replace(/[^\w]+/g, "-")}-${snapshot}.pptx`,
+    fileName: `jira-sprint-performance-${scope.replace(/[^\w]+/g, "-")}-${snapshot}.pptx`,
     compression: true,
   });
   return true;

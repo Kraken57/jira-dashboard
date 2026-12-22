@@ -1,11 +1,11 @@
 import type { RawFeedPayload } from "@/lib/jira/types";
-import { buildReportSheets, type ReportSheetData } from "./excelReport";
+import { type ReportSheetData } from "./excelReport";
 
-const REPORT_SCOPE = "All Pods · All Quarters / PIs · All Sprints · All Sprint Statuses";
+import type { PowerPointPi } from "./powerPointMetrics";
 
 function addSheet(workbook: import("exceljs").Workbook, data: ReportSheetData, scope: string, generatedAt: Date, snapshotAt: Date) {
   const sheet = workbook.addWorksheet(data.name, {
-    views: [{ state: "frozen", ySplit: 5, xSplit: data.name === "Velocity" ? 3 : 0 }],
+    views: [{ state: "frozen", ySplit: 5, xSplit: data.name.endsWith("Velocity") ? 3 : 0 }],
     properties: { defaultRowHeight: 22, tabColor: { argb: "FF2864A5" } },
     pageSetup: { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   });
@@ -55,13 +55,16 @@ function addSheet(workbook: import("exceljs").Workbook, data: ReportSheetData, s
     data.rows.forEach((values, index) => {
       const row = sheet.addRow(values.map((value) => value === null ? "N/A" : value));
       const isSummary = summaryRows.has(index);
+      const slaFill = data.name === "Enhancement Build Efforts"
+        ? values[6] === "Within SLA" ? "FFE5F4E9" : "FFFCE8E8"
+        : undefined;
       row.height = 24;
       row.eachCell((cell, columnNumber) => {
         cell.font = { name: "Aptos", size: 10, bold: isSummary || columnNumber === 1, color: { argb: isSummary ? "FF123B63" : "FF263849" } };
         cell.fill = {
           type: "pattern",
           pattern: "solid",
-          fgColor: { argb: isSummary ? "FFDCEAF6" : index % 2 ? "FFF4F7FA" : "FFFFFFFF" },
+          fgColor: { argb: slaFill ?? (isSummary ? "FFDCEAF6" : index % 2 ? "FFF4F7FA" : "FFFFFFFF") },
         };
         cell.alignment = { vertical: "middle", horizontal: columnNumber === 1 ? "left" : "center", wrapText: true };
         cell.border = { bottom: { style: "hair", color: { argb: "FFD8E1EA" } } };
@@ -88,12 +91,14 @@ function addSheet(workbook: import("exceljs").Workbook, data: ReportSheetData, s
   sheet.headerFooter.oddFooter = "&LEnterprise Sprint Performance Dashboard&CInternal report&RPage &P of &N";
 }
 
-export async function downloadExcelReport(feed: RawFeedPayload) {
+export async function downloadExcelReport(feed: RawFeedPayload, pis: PowerPointPi[]) {
   const [{ default: ExcelJS }, { buildReportSheets }] = await Promise.all([
     import("exceljs"),
     import("./excelReport"),
   ]);
-  const sheets = buildReportSheets(feed);
+  const sheets = buildReportSheets(feed, pis);
+  if (!sheets.length) return false;
+  const scope = `All pods · ${pis.map((pi) => `PI ${pi}${pi === 4 ? " (closed sprints)" : ""}`).join(" + ")}`;
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "Enterprise Sprint Performance Dashboard";
   workbook.subject = "Jira sprint delivery report";
@@ -101,15 +106,16 @@ export async function downloadExcelReport(feed: RawFeedPayload) {
   workbook.company = "CDK Global";
   workbook.created = new Date();
   const generatedAt = new Date();
-  sheets.forEach((sheet) => addSheet(workbook, sheet, REPORT_SCOPE, generatedAt, new Date(feed.fetchedAt)));
+  sheets.forEach((sheet) => addSheet(workbook, sheet, scope, generatedAt, new Date(feed.fetchedAt)));
   const bytes = await workbook.xlsx.writeBuffer();
   const blob = new Blob([new Uint8Array(bytes)], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `jira-dashboard-report-${generatedAt.toISOString().slice(0, 10)}.xlsx`;
+  link.download = `jira-dashboard-report-${pis.join("-")}-${generatedAt.toISOString().slice(0, 10)}.xlsx`;
   document.body.appendChild(link);
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
 }

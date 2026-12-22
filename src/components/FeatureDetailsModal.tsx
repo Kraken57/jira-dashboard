@@ -1,6 +1,6 @@
 "use client";
 
-import { featureDelivery } from "@/lib/jira/featureDelivery";
+import { featureDelivery, getProjectType } from "@/lib/jira/featureDelivery";
 import { DetailModal } from "./DetailModal";
 import { JiraWorkLink } from "./JiraWorkLink";
 import { IssueRow, JiraWorkItem } from "@/lib/jira/types";
@@ -8,15 +8,6 @@ import { useMemo, useState } from "react";
 
 type FeatureStatusFilter = "All" | "Delivered" | "In Progress" | "Past Due Date" | "No stories";
 type ProjectType = "All" | "ENH" | "PRJ" | "None";
-
-function getProjectType(fixVersions?: string[]): Exclude<ProjectType, "All"> {
-  const versions = (fixVersions || []).map((version) => version.trim()).filter(Boolean);
-  if (!versions.length) return "None";
-  const isEnhancement = versions.some((version) =>
-    version.toLocaleLowerCase().replace(/[\s-]/g, "") === "enhancementsenterpriseservices"
-  );
-  return isEnhancement ? "ENH" : "PRJ";
-}
 
 export function FeatureDetailsModal({ features, items, doneStatuses, jiraDomain, onClose }: {
   features: IssueRow[];

@@ -1,3 +1,4 @@
+import { buildPowerPointReport, enhancementSlaHours, reportFilters, topEnhancements, type PowerPointPi } from "./powerPointMetrics";
 import { commonizeSprints, computeDashboardData, sprintLifecycle } from "@/lib/jira/metricsEngine";
 import { featureDelivery } from "@/lib/jira/featureDelivery";
 import type { DashboardFilters, JiraWorkItem, RawFeedPayload, SprintMeta } from "@/lib/jira/types";
@@ -13,13 +14,6 @@ export interface ReportSheetData {
 }
 
 type ReportFilters = DashboardFilters;
-const ALL_REPORT_FILTERS: ReportFilters = {
-  podId: "all",
-  quarterId: "all",
-  sprintId: "all",
-  sprintStatus: "all",
-};
-
 type Pod = { id: string; name: string };
 type Sprint = { id: string; label: string; quarter: string; timeline: string; order: number; state: string };
 
@@ -215,12 +209,12 @@ function buildDefectLeakageSheet(
   };
 }
 
-export function buildReportSheets(feed: RawFeedPayload): ReportSheetData[] {
-  const filters = ALL_REPORT_FILTERS;
+function buildPiSheets(feed: RawFeedPayload, filters: ReportFilters): ReportSheetData[] {
   const allFilters: DashboardFilters = { ...filters, sprintId: "all" };
   const allScope = computeDashboardData(feed.items, allFilters, feed.sprintMeta, feed.config, feed.zephyr);
   const aliases = commonSprintAliases(feed, filters);
-  const { sprints, pods } = makeSprintRows(feed, filters, allScope, aliases);
+  const { sprints: availableSprints, pods } = makeSprintRows(feed, filters, allScope, aliases);
+  const sprints = availableSprints.filter((sprint) => selection(filters.quarterId).includes(sprint.quarter));
   const byPodSprint = new Map<string, ReturnType<typeof computeDashboardData>>();
   const dataFor = (pod: Pod, sprint: Sprint) => {
     const key = `${pod.id}\u0000${sprint.id}`;
@@ -242,7 +236,7 @@ export function buildReportSheets(feed: RawFeedPayload): ReportSheetData[] {
     return values.length ? round(values.reduce((sum, value) => sum + value, 0) / values.length) : null;
   });
   const podAverages = velocityAverages.filter((value): value is number => value !== null);
-  velocityRows.push(["AVERAGE", "Average across all loaded sprints", "", ...velocityAverages, podAverages.length ? round(podAverages.reduce((sum, value) => sum + value, 0) / podAverages.length) : null]);
+  velocityRows.push(["AVERAGE", "Average across sprints in this PI", "", ...velocityAverages, podAverages.length ? round(podAverages.reduce((sum, value) => sum + value, 0) / podAverages.length) : null]);
 
   const featureRows: (string | number | null)[][] = [];
   for (const { pod, sprint, data } of pairs) {
@@ -281,7 +275,7 @@ export function buildReportSheets(feed: RawFeedPayload): ReportSheetData[] {
 
   const sayDoRows: (string | number | null)[][] = [];
   for (const { pod, sprint, data } of pairs) {
-    const planned = data.delivery.planned[0] ?? 0;
+    const planned = data.delivery.committed[0] ?? 0;
     const delivered = data.delivery.done[0] ?? 0;
     const state = sprint.state;
     const closed = state === "closed";
@@ -292,7 +286,7 @@ export function buildReportSheets(feed: RawFeedPayload): ReportSheetData[] {
   sayDoRows.push(["AVERAGE", "Closed sprints only", "", "", "", null, null,
     closedRatios.length ? round(closedRatios.reduce((sum, value) => sum + value, 0) / closedRatios.length, 0) : null]);
   const overallSayDo = metricValue(computeDashboardData(feed.items, filters, feed.sprintMeta, feed.config, feed.zephyr), "Say/Do Ratio");
-  sayDoRows.push(["OVERALL", "Dashboard Say/Do across all loaded data", "", "", "", null, null, overallSayDo]);
+  sayDoRows.push(["OVERALL", "Dashboard Say/Do across this PI", "", "", "", null, null, overallSayDo]);
 
   const utilizationRows: (string | number | null)[][] = [];
   const efficiencyRows: (string | number | null)[][] = [];
@@ -329,7 +323,7 @@ export function buildReportSheets(feed: RawFeedPayload): ReportSheetData[] {
     current.estimate += numeric(row[6]); current.hours += numeric(row[7]); current.points += numeric(row[8]); current.tasks += numeric(row[5]);
     contributorTotals.set(person, current);
   }
-  const efficiencySummary = [...contributorTotals.entries()].map(([name, total]) => [name, "", "All loaded PIs", "All loaded sprints", "",
+  const efficiencySummary = [...contributorTotals.entries()].map(([name, total]) => [name, "", "This PI", "All sprints in this PI", "",
     total.tasks, round(total.estimate), round(total.hours), round(total.points, 2), total.points > 0 && total.hours > 0 ? round(total.hours / total.points, 2) : null] as (string | number | null)[]);
   if (efficiencySummary.length) efficiencyRows.push(["", "", "", "", "", null, null, null, null, null], ...efficiencySummary);
 
@@ -337,7 +331,7 @@ export function buildReportSheets(feed: RawFeedPayload): ReportSheetData[] {
   return [
     {
       name: "Velocity",
-      description: "Completed story points per sprint and pod across all loaded data. Average is calculated per pod, then averaged across all pods.",
+      description: "Completed story points per sprint and pod across this PI. Average is calculated per pod, then averaged across all pods.",
       headers: ["PI", "Sprint", "Timeline", ...pods.map((pod) => pod.id), "Average SP / sprint"],
       rows: velocityRows,
       summaryRows: [velocityRows.length - 1],
@@ -345,7 +339,7 @@ export function buildReportSheets(feed: RawFeedPayload): ReportSheetData[] {
     },
     {
       name: "Feature Predictability",
-      description: "Counts cover every pod, PI, and sprint in the loaded data. Delivered means all child stories are complete; predictability follows the dashboard due-date rules. Averages are per pod-sprint row.",
+      description: "Counts cover every pod and in-scope sprint in this PI. Delivered means all child stories are complete; predictability follows the dashboard due-date rules. Averages are per pod-sprint row.",
       headers: ["PI", "Sprint", "Timeline", "Team", "Features Planned", "Features Delivered", "Predictable Features", "Predictability %", "Delivered SP", "Logged Effort (hrs)"],
       rows: featureRows,
       summaryRows: [featureRows.length - 2, featureRows.length - 1],
@@ -378,5 +372,42 @@ export function buildReportSheets(feed: RawFeedPayload): ReportSheetData[] {
       decimalColumns: [6, 7, 8, 9],
     },
     defectSheet,
+  ];
+}
+
+
+export function buildReportSheets(feed: RawFeedPayload, pis: PowerPointPi[]): ReportSheetData[] {
+  const reports = pis.map((pi) => ({ ...buildPowerPointReport(feed, pi), pi }));
+  if (!reports.length || reports.some((report) => !report.sprints.length)) return [];
+  const sprintRows = reports.flatMap((report) => report.sprints.map((sprint) => [
+    report.quarter, sprint.label, sprint.dates ?? "", sprint.committed, sprint.delivered,
+    sprint.metrics.sayDo === null ? null : sprint.metrics.sayDo * 100,
+    sprint.metrics.velocity, sprint.metrics.pointsTotal, sprint.metrics.pointsContributorCount, sprint.metrics.points,
+  ]));
+  const podRows = reports.flatMap((report) => report.podMetrics.map((pod) => [
+    report.quarter, pod.pod, pod.committed, pod.delivered,
+    pod.sayDo === null ? null : pod.sayDo * 100, pod.velocity, pod.pointsTotal, pod.pointsContributorCount, pod.points,
+  ]));
+  const metricHeaders = ["Committed SP", "Delivered SP", "Say-Do %", "Velocity SP", "Attributed SP", "Contributors", "SP per contributor"];
+  return [
+    { name: "Delivery by Sprint", description: "All-pod sprint metrics for each selected PI. Say-Do uses closed sprints.",
+      headers: ["PI", "Sprint", "Dates", ...metricHeaders], rows: sprintRows, percentColumns: [5], decimalColumns: [7, 9] },
+    { name: "Delivery by PI and Pod", description: "PI Say-Do divides closed-sprint delivered points by committed points. Throughput uses distinct contributors per pod and PI.",
+      headers: ["PI", "Pod", ...metricHeaders], rows: podRows, percentColumns: [4], decimalColumns: [6, 8] },
+    { name: "Pod Efficiency", description: "Hours per story point is the inverse of average positive contributor SP per hour.",
+      headers: ["PI", "Pod", "Logged Hours", "Attributed SP", "Hours per SP"], decimalColumns: [2, 3, 4],
+      rows: reports.flatMap((report) => report.podEfficiency.map((row) => [report.quarter, row.pod, row.loggedHours, row.points, row.hoursPerStoryPoint])) },
+    { name: "Bugs per 100 Stories", description: "Distinct QA bugs divided by story count, multiplied by 100.",
+      headers: ["PI", "Sprint", "Pod", "Bugs", "Stories", "Bugs per 100 Stories"], decimalColumns: [5],
+      rows: reports.flatMap((report) => report.sprints.flatMap((sprint) => report.pods.map((pod) => {
+        const { stories, bugs } = sprint.bugStoryCountsByPod[pod];
+        return [report.quarter, sprint.label, pod, bugs, stories, bugs !== null && stories ? bugs * 100 / stories : null];
+      }))) },
+    { name: "Enhancement Build Efforts", description: "Top 16 delivered enhancements by logged effort. The SLA requires fewer than 160 hours.",
+      headers: ["Feature Key", "Feature", "PI", "Logged Hours", "SLA Hours", "Multiple of Limit", "SLA Status"], decimalColumns: [3, 5],
+      rows: topEnhancements(reports).map((row) => [row.key, row.summary, row.quarters.join(", "), row.hours, enhancementSlaHours,
+        row.hours / enhancementSlaHours, row.hours < enhancementSlaHours ? "Within SLA" : "At or above limit"]) },
+    ...reports.flatMap((report) => buildPiSheets(feed, reportFilters(report.quarter, report.pi))
+      .map((sheet) => ({ ...sheet, name: `PI ${report.pi} ${sheet.name}` }))),
   ];
 }
