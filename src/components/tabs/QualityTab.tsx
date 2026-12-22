@@ -91,6 +91,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
   // QA tab owns its filters: an in-tab pod filter independent from the shared
   // pod/quarter/sprint bar (which is hidden on this tab).
   const [capacityFilters, setCapacityFilters] = useState(QA_FILTER_DEFAULTS);
+  const [capacityOpenedAt] = useState(Date.now);
   const [capacityAdjustments, setCapacityAdjustments] = useState<CapacityAdjustments | null>(null);
   const [adjustmentEditor, setAdjustmentEditor] = useState<string | null>(null);
   const [capacityLoadStatus, setCapacityLoadStatus] = useState<"loading" | "error" | "ready">("loading");
@@ -603,9 +604,21 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
     includes(capacityFilters.quarter, quarterOf(name));
   const descending = (a: string, b: string) => b.localeCompare(a, undefined, { numeric: true });
   const sprintStart = (id: string) => (commonSprintMeta[id] ?? sprintMeta[id])?.startDate ?? "";
-  const capacitySprints = [...new Set(capacityNames.filter(matchesCapacitySprint).map(sprintGroup))]
+  const scopedSprintNames = capacityNames.filter(matchesCapacitySprint);
+  const runningSprintIds = new Set(scopedSprintNames.filter((name) => {
+    const sprint = sprintMeta[name];
+    return sprint?.state === "active" &&
+      Date.parse(sprint.startDate ?? "") <= capacityOpenedAt &&
+      capacityOpenedAt < Date.parse(sprint.endDate ?? "");
+  }).map(sprintGroup));
+  const capacitySprints = [...new Set(scopedSprintNames.map(sprintGroup))]
     .sort((a, b) => descending(sprintStart(a), sprintStart(b)) ||
       descending(quarterOf(a), quarterOf(b)) || descending(a, b));
+  const runningSprintIndex = capacitySprints.findIndex((id) => runningSprintIds.has(id));
+  if (runningSprintIndex > 0) {
+    const [runningSprint] = capacitySprints.splice(runningSprintIndex, 1);
+    capacitySprints.unshift(runningSprint);
+  }
   const selectedCapacitySprints = capacitySprints.filter((id) => includes(capacityFilters.sprint, id));
   const selectedCapacitySprintIds = new Set(selectedCapacitySprints);
   const canEditCapacity = capacityAdjustments !== null;
@@ -1227,9 +1240,10 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                     const jiraDays = row.estimated / hoursPerDay;
                     const loggedDays = row.logged === null ? null : row.logged / hoursPerDay;
                     const allocated = jiraDays + totals.snow;
-                    const difference = Math.round((capacity - allocated) * 1e8) / 1e8;
-                    const utilization = difference < 0 ? "Overutilized" : difference > 0 ? "Underutilized" : "Fully allocated";
-                    const tone = difference < 0 ? "bg-red-100 text-red-800" : difference > 0 ? "bg-orange-100 text-orange-800" : "bg-green-100 text-green-800";
+                    const difference = capacity - allocated;
+                    const utilizationDays = Math.round(Math.abs(difference));
+                    const utilization = utilizationDays === 0 ? "Fully allocated" : difference < 0 ? "Overutilized" : "Underutilized";
+                    const tone = utilizationDays === 0 ? "bg-green-100 text-green-800" : difference < 0 ? "bg-red-100 text-red-800" : "bg-orange-100 text-orange-800";
                     const adjustmentCell = (field: AdjustmentField, label: string) => {
                       if (!canEditCapacity) return "N/A";
                       if (!selectedCapacitySprints.length) return displayDays(totals[field]);
@@ -1253,7 +1267,7 @@ export function QualityTab({ qaCapacity, subtaskDoneStatuses = [], zephyr, zephy
                         displayDays(canEditCapacity ? capacity : null), displayDays(jiraDays), adjustmentCell("snow", "SNOW"),
                         displayDays(canEditCapacity ? allocated : null), displayDays(loggedDays),
                         canEditCapacity && capacitySprintCount ? <span className={`inline-block rounded-lg px-1.5 py-1 text-xs font-semibold ${tone}`}>
-                          {Math.round(Math.abs(difference))} d<br />{utilization}
+                          {utilizationDays} d<br />{utilization}
                         </span> : "N/A"]
                         .map((value, index) => <td key={index} className="border-l border-slate-200 px-1.5 py-2 tabular-nums">{value}</td>)}
                     </tr>;
