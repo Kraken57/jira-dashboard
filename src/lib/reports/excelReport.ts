@@ -392,14 +392,14 @@ export function buildReportSheets(feed: RawFeedPayload, pis: PowerPointPi[]): Re
   return [
     { name: "Delivery by Sprint", description: "All-pod sprint metrics for each selected PI. Say-Do uses closed sprints.",
       headers: ["PI", "Sprint", "Dates", ...metricHeaders], rows: sprintRows, percentColumns: [5], decimalColumns: [7, 9] },
-    { name: "Delivery by PI and Pod", description: "PI Say-Do divides closed-sprint delivered points by committed points. Throughput uses distinct contributors per pod and PI.",
-      headers: ["PI", "Pod", ...metricHeaders], rows: podRows, percentColumns: [4], decimalColumns: [6, 8] },
+    { name: "Delivery by PI and Pod", description: "PI Say-Do divides closed-sprint delivered points by committed points. Throughput averages the reportable sprint-level values for each pod and PI.",
+      headers: ["PI", "Pod", ...metricHeaders.slice(0, 4), "Average attributed SP", "Average contributors", "SP per contributor"], rows: podRows, percentColumns: [4], decimalColumns: [6, 7, 8] },
     { name: "Pod Efficiency", description: "Hours per story point is the inverse of average positive contributor SP per hour.",
       headers: ["PI", "Pod", "Logged Hours", "Attributed SP", "Hours per SP"], decimalColumns: [2, 3, 4],
-      rows: reports.flatMap((report) => report.podEfficiency.map((row) => [report.quarter, row.pod, row.loggedHours, row.points, row.hoursPerStoryPoint])) },
-    { name: "Bugs per 100 Stories", description: "Distinct QA bugs divided by story count, multiplied by 100.",
+      rows: reports.flatMap((report) => report.podEfficiency.map((row) => [report.quarter, row.pod, row.loggedHours, row.efficiencyPoints, row.hoursPerStoryPoint])) },
+    { name: "Bugs per 100 Stories", description: "Distinct QA bugs divided by story count, multiplied by 100. Closed sprints only.",
       headers: ["PI", "Sprint", "Pod", "Bugs", "Stories", "Bugs per 100 Stories"], decimalColumns: [5],
-      rows: reports.flatMap((report) => report.sprints.flatMap((sprint) => report.pods.map((pod) => {
+      rows: reports.flatMap((report) => report.sprints.filter((sprint) => sprint.closed).flatMap((sprint) => report.pods.map((pod) => {
         const { stories, bugs } = sprint.bugStoryCountsByPod[pod];
         return [report.quarter, sprint.label, pod, bugs, stories, bugs !== null && stories ? bugs * 100 / stories : null];
       }))) },

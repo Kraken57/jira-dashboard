@@ -104,19 +104,31 @@ export function buildPowerPointReport(feed: RawFeedPayload, pi: PowerPointPi = 3
       .filter((person) => person.name !== "Unassigned");
     const pointsPerHour = positiveMean(people.map((person) => person.efficiency));
     const eligible = people.filter((person) => (person.efficiency ?? 0) > 0);
-    const closed = sprints.reduce((totals, sprint) => {
-      if (sprintLifecycle(meta[sprint.id]) !== "closed") return totals;
-      const delivered = computeDashboardData(feed.items,
-        { ...filters, podId: pod, sprintId: sprint.id, sprintStatus: "closed" }, feed.sprintMeta, feed.config);
-      totals.committed += delivered.delivery.committed[0] ?? 0;
-      totals.delivered += delivered.delivery.done[0] ?? 0;
-      return totals;
-    }, { committed: 0, delivered: 0 });
+    const podSprints = sprints.flatMap((sprint) => {
+      const hasWork = grouped.some((item) => item.podKey === pod && item.sprints.includes(sprint.id));
+      if (!hasWork) return [];
+      const data = computeDashboardData(feed.items,
+        { ...filters, podId: pod, sprintId: sprint.id }, feed.sprintMeta, feed.config);
+      return [{ data, closed: sprintLifecycle(meta[sprint.id]) === "closed",
+        metrics: sprintMetrics(data, false, undefined, undefined) }];
+    });
+    const closed = podSprints.filter((entry) => entry.closed).reduce((totals, { data }) => ({
+      committed: totals.committed + (data.delivery.committed[0] ?? 0),
+      delivered: totals.delivered + (data.delivery.done[0] ?? 0),
+    }), { committed: 0, delivered: 0 });
     const metrics = sprintMetrics(podData, false, undefined, undefined);
+    const throughputSprints = podSprints.filter(({ metrics }) => metrics.points !== null);
+    const average = (field: "points" | "pointsTotal" | "pointsContributorCount") =>
+      throughputSprints.length ? throughputSprints.reduce((sum, entry) =>
+        sum + (entry.metrics[field] ?? 0), 0) / throughputSprints.length : null;
     return { pod, ...metrics, ...closed,
+      points: average("points"),
+      pointsTotal: average("pointsTotal"),
+      pointsContributorCount: average("pointsContributorCount"),
+      contributorCount: new Set(people.map((person) => person.name)).size,
       sayDo: closed.committed > 0 ? closed.delivered / closed.committed : null,
       loggedHours: eligible.reduce((sum, person) => sum + person.loggedEffortHours, 0),
-      points: eligible.reduce((sum, person) => sum + person.attributedStoryPoints, 0),
+      efficiencyPoints: eligible.reduce((sum, person) => sum + person.attributedStoryPoints, 0),
       hoursPerStoryPoint: pointsPerHour === null ? null : 1 / pointsPerHour };
   });
 
@@ -137,7 +149,8 @@ export function buildPowerPointReport(feed: RawFeedPayload, pi: PowerPointPi = 3
     return groups;
   };
 
-  const qa = groupBugs(feed.qaDefects);
+  const uatKeys = new Set(feed.qaUatDefects?.map((bug) => bug.key));
+  const qa = groupBugs(feed.qaDefects?.filter((bug) => !uatKeys.has(bug.key)));
   const uat = groupBugs(feed.qaUatDefects);
   return {
     quarter,
@@ -156,6 +169,9 @@ export function buildPowerPointReport(feed: RawFeedPayload, pi: PowerPointPi = 3
       const stories = data.issueList.filter((issue) => /^story$/i.test(issue.workType));
       return {
         label: sprint.id.split("::")[0],
+        closed: sprintLifecycle(meta[sprint.id]) === "closed",
+        bugs: bugs?.length ?? null,
+        stories: stories.length,
         committed: data.delivery.committed[0] ?? 0,
         delivered: data.delivery.done[0] ?? 0,
         dates: sprint.sub,

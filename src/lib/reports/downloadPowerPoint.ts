@@ -13,7 +13,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
   const snapshot = new Date(feed.fetchedAt).toISOString().slice(0, 10);
   const multiplePis = reports.length > 1;
   const piColors = ["146C94", "537548"];
-  const comparisonKeys = ["points", "sayDo", "velocity"] as const;
+  const comparisonKeys = ["points", "sayDo", "velocity", "efficiency"] as const;
   const metrics = Object.entries(powerPointMetrics) as [PowerPointMetricKey, PowerPointMetric][];
   const combined = {
     ...reports[0],
@@ -24,15 +24,15 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
     }))),
   };
   const slides = metrics.flatMap<{ key: PowerPointMetricKey; metric: PowerPointMetric; report: typeof combined }>(([key, metric]) => {
-    if (key === "points" || key === "sayDo" || key === "velocity") {
+    if (key === "points" || key === "sayDo" || key === "velocity" || key === "efficiency") {
       return [{ key, metric: { ...metric, title: `${metric.title} · By Sprint` }, report: combined }];
     }
-    if (key === "efficiency") return [{ key, metric: multiplePis ? { ...metric, title: `${metric.title} · By Sprint` } : metric, report: combined }];
     return reports.map((report) => ({ key, metric, report }));
   });
   const slideCount = slides.length + comparisonKeys.length + 1;
   slides.forEach(({ key, metric, report }, index) => {
     const { pi } = report;
+    const sprintRows = key === "density" ? report.sprints.filter((sprint) => sprint.closed) : report.sprints;
     const slide = deck.addSlide();
     const navy = "142F4C";
     const muted = "52657A";
@@ -61,11 +61,9 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
     const sprintsByPi = reports.map((entry) => new Map(entry.sprints.map((sprint) => [sprint.label, sprint])));
     const labels = isCoverage ? coverage.map((row) => row.pod)
-      : isEfficiency && !groupedBars ? report.podEfficiency.map((row) => row.pod)
-      : report.sprints.map((row) => row.label);
+      : sprintRows.map((row) => row.label);
     const rawValues = isCoverage ? coverage.map((row) => row.done / row.total)
-      : isEfficiency && !groupedBars ? report.podEfficiency.map((row) => row.hoursPerStoryPoint)
-      : report.sprints.map((row) => row.metrics[key]);
+      : sprintRows.map((row) => row.metrics[key]);
     const values = (raw: (number | null)[]) => {
       const result = new Array<number>(raw.length);
       raw.forEach((value, i) => { if (value !== null) result[i] = value; });
@@ -81,7 +79,17 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
       const average = available.reduce((sum, value) => sum + value, 0) / available.length;
       series.push({ name: "Sprint average", labels, values: labels.map(() => average) });
     }
-    const table = isEfficiency && groupedBars ? [
+    const densityAverage = key === "density" && available.length
+      ? available.reduce((sum, value) => sum + value, 0) / available.length : null;
+    if (densityAverage !== null) {
+      series.push({ name: "Average sprint rate", labels, values: labels.map(() => densityAverage) });
+      series.push({ name: "Acceptable rate", labels, values: labels.map(() => 3) });
+    }
+    const countLabel = (bugs: number | null, stories: number) => bugs === null ? `N/A / ${stories}` : `${bugs} / ${stories}`;
+    const sumCounts = (rows: { bugs: number | null; stories: number }[]) =>
+      countLabel(rows.some((row) => row.bugs === null) ? null : rows.reduce((sum, row) => sum + (row.bugs ?? 0), 0),
+        rows.reduce((sum, row) => sum + row.stories, 0));
+    const table = isEfficiency ? [
       ["Sprint", ...reports.map((entry) => `${entry.quarter} · Hours / SP`)],
       ...sprintLabels.map((label) => [label, ...sprintsByPi.map((sprints) => format(sprints.get(label)?.metrics.efficiency ?? null))]),
     ] : key === "points" && groupedBars ? [
@@ -93,31 +101,35 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
     ] : key === "points" ? [
       ["Sprint", "Attributed SP", "Contributors", "Average SP / person"],
       ...report.sprints.map(({ label, metrics }) => [label, format(metrics.pointsTotal), String(metrics.pointsContributorCount), format(metrics.points)]),
-    ] : isEfficiency ? [
-      [reports.length > 1 ? "PI and pod" : "Pod", "Logged hours¹", "Attributed SP¹", "Hours / SP"],
-      ...report.podEfficiency.map((row) => [row.pod, format(row.loggedHours), format(row.points), format(row.hoursPerStoryPoint)]),
     ] : isCoverage ? [
       ["Pod", "Completed", "Total", "Coverage"],
       ...coverage.map((row) => [row.pod, String(row.done), String(row.total), format(row.done / row.total)]),
     ] : key === "density" ? [
-      ["Sprint", ...report.pods],
-      ...report.sprints.map((sprint) => [
+      ["Sprint", ...report.pods, "All pods"],
+      ...sprintRows.map((sprint) => [
         sprint.label, ...report.pods.map((pod) => {
           const counts = sprint.bugStoryCountsByPod[pod];
-          return counts?.bugs == null ? "N/A" : `${counts.bugs} / ${counts.stories}`;
-        }),
+          return counts ? countLabel(counts.bugs, counts.stories) : "N/A";
+        }), countLabel(sprint.bugs, sprint.stories),
       ]),
+      ...(sprintRows.length ? [["Total", ...report.pods.map((pod) =>
+        sumCounts(sprintRows.map((sprint) => sprint.bugStoryCountsByPod[pod]))), sumCounts(sprintRows)]] : []),
     ] : null;
     if (available.length) {
       const options = {
         x: 0.55, y: 1.65, w: 8.2, h: table ? 2.95 : 4.95,
-        chartColors: key === "density" ? ["000000"] : ["146C94", "B56A29"],
+        chartColors: key === "density" ? ["000000", "146C94", "B56A29"] : ["146C94", "B56A29"],
         barDir: "col" as const, barGrouping: "clustered" as const,
         lineSize: 2.5, lineDataSymbol: "circle" as const,
         catAxisLabelFontSize: 11, valAxisLabelFontSize: 11, valAxisMinVal: 0,
         valAxisLabelFormatCode: percent ? "0%" : "0.##",
         showValAxisTitle: true, valAxisTitle: isCoverage ? "Completed (%)" : metric.unit,
-        showLegend: key === "sayDo",
+        showLegend: key === "sayDo" || key === "density",
+        showValue: true, dataLabelFontSize: 9,
+        dataLabelFormatCode: percent ? "0.#%" : key === "uat" ? "#,##0" : "#,##0.##",
+        dataLabelPosition: metric.chart === "line" ? "t" as const : "outEnd" as const,
+        showCatAxisTitle: true, catAxisTitle: isCoverage ? "Pod" : "Sprint",
+        catAxisTitleFontSize: 9,
         legendPos: "b" as const, displayBlanksAs: "gap" as const,
       };
       if (groupedBars) {
@@ -127,12 +139,12 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
           values: values(sprintLabels.map((label) => sprintsByPi[i].get(label)?.metrics[key] ?? null)),
         }));
         slide.addChart(deck.ChartType.bar, comparison, {
-          ...options, chartColors: piColors, barDir: key === "velocity" ? "col" : "bar",
+          ...options, chartColors: piColors, barDir: "col",
           showLegend: true, legendFontSize: 10,
           catAxisLabelFontSize: 10,
         });
       } else if (splitSayDo) {
-        const max = Math.max(1, ...available) * 1.05;
+        const max = Math.max(1, ...available) * 1.18;
         reports.forEach((entry, i) => {
           const x = 0.55 + i * 4.12;
           const sprintNames = entry.sprints.map((sprint) => sprint.label);
@@ -176,12 +188,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
       });
     }
     if (key === "density") {
-      slide.addText("Table values = QA bugs / stories · N/A = defect data unavailable", {
-        ...regular, x: 0.78, y: 6.57, w: 7.72, h: 0.23, fontSize: 9, color: muted,
-      });
-    }
-    if (isEfficiency && !groupedBars) {
-      slide.addText("¹ Totals include contributors with both logged hours and attributed points.", {
+      slide.addText(`QA bugs / stories · Average sprint rate: ${format(densityAverage)} · Acceptable: 3 per 100`, {
         ...regular, x: 0.78, y: 6.57, w: 7.72, h: 0.23, fontSize: 9, color: muted,
       });
     }
@@ -227,7 +234,7 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
       if (isEfficiency) actions.efficiency = "Check logged hours for both selected PIs before comparing hours per point.";
     } else if (isEfficiency && highest && lowest) {
       takeaway = highest.value === lowest.value
-        ? `The reportable pods recorded ${format(highest.value)} hours per point.`
+        ? `The reportable sprints recorded ${format(highest.value)} hours per point.`
         : `${lowest.label} recorded ${format(lowest.value)} hours per point and ${highest.label} recorded ${format(highest.value)}.`;
     } else if (key === "density") {
       takeaway = highest
@@ -236,8 +243,8 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
       if (highest) actions.density = `Use the table to review the bug counts and story volume behind ${highest.label}.`;
     }
     const sections = [
-      { label: "How it’s calculated", body: isEfficiency && groupedBars ? "Sprint hours per SP = 1 ÷ mean of contributors’ positive attributed SP per logged hour." : metric.formula, y: 1.88, h: 1.55 },
-      { label: "Report scope", body: isCoverage
+      { label: "How it’s calculated", body: isEfficiency ? "Sprint hours per SP = 1 ÷ mean of contributors’ positive attributed SP per logged hour." : metric.formula, y: 1.88, h: 1.55 },
+      { label: "Report scope", body: key === "density" ? "Closed sprints only" : isCoverage
         ? pi === 3 ? "Sprint 4 · supplied QA work-item counts" : "Closed sprints · QA work-item counts unavailable"
         : [report === combined && reports.length > 1 ? "PI 4 closed sprints" : pi === 4 ? "Closed sprints" : "", report.pods.join(", ")].filter(Boolean).join(" · ") || "N/A", y: 3.83, h: 0.42 },
       { label: "Key takeaways", body: takeaway, y: 4.61, h: 0.54 },
@@ -268,12 +275,34 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
   comparisonKeys.forEach((key, index) => {
     const metric = powerPointMetrics[key];
     const slide = reportSlide(`${metric.title} · By PI and Pod`, slides.length + index + 1);
+    if (key === "velocity") {
+      reports.forEach((entry, row) => {
+        const y = 1.48 + row * 2.64;
+        slide.addText(entry.quarter, { x: 0.55, y, w: 12.1, h: 0.24, fontSize: 13, bold: true, color: "142F4C", margin: 0 });
+        const series = [
+          { title: "Delivered story points", values: entry.podMetrics.map((pod) => pod.velocity ?? 0) },
+          { title: "Total contributors", values: entry.podMetrics.map((pod) => pod.contributorCount) },
+        ];
+        series.forEach(({ title, values }, column) => {
+          const labels = entry.podMetrics.map((pod) => pod.pod);
+          slide.addChart(deck.ChartType.bar, [{ name: title, labels, values }], {
+            x: 0.55 + column * 6.18, y: y + 0.25, w: 5.97, h: reports.length === 1 ? 4.4 : 2.3,
+            barDir: "col", chartColors: [piColors[row]], showValue: true, dataLabelPosition: "outEnd",
+            dataLabelFontSize: 9, dataLabelFormatCode: "#,##0", valAxisMinVal: 0, valAxisLabelFormatCode: "#,##0",
+            showValAxisTitle: true, valAxisTitle: title, valAxisTitleFontSize: 10,
+            showCatAxisTitle: true, catAxisTitle: "Pod", catAxisTitleFontSize: 9, catAxisLabelFontSize: 9,
+          });
+        });
+      });
+      slide.addNotes("Velocity sums delivered story points. Contributors are distinct named people in each pod and PI.");
+      return;
+    }
     const formula = key === "sayDo" ? "Closed-sprint delivered SP ÷ committed SP × 100 across the PI."
-      : key === "points" ? "Total attributed SP ÷ distinct contributors with attributed SP in the pod and PI."
+      : key === "points" ? "Average of sprint-level SP per contributor for the pod. Table values are sprint averages."
       : metric.formula;
     const pods = combined.pods;
-    const values = reports.flatMap((report) => report.podMetrics.flatMap((row) => row[key] ?? []));
-    const max = Math.max(1, ...values) * 1.08;
+    const values = reports.flatMap((report) => report.podMetrics.flatMap((row) => (key === "efficiency" ? row.hoursPerStoryPoint : row[key]) ?? []));
+    const max = Math.max(1, ...values) * 1.2;
     const panelWidth = 12.15 / reports.length;
     reports.forEach((report, i) => {
       const x = 0.55 + i * panelWidth;
@@ -281,22 +310,29 @@ export async function downloadPowerPointReport(feed: RawFeedPayload, pis: PowerP
       slide.addText(report.quarter, { x, y: 1.52, w: panelWidth - 0.25, h: 0.25, bold: true, fontSize: 14, color: "142F4C", margin: 0 });
       const data = new Array<number>(pods.length);
       pods.forEach((pod, j) => {
-        const value = byPod.get(pod)?.[key];
+        const row = byPod.get(pod);
+        const value = key === "efficiency" ? row?.hoursPerStoryPoint : row?.[key];
         if (value != null) data[j] = value;
       });
       slide.addChart(deck.ChartType.bar, [{ name: metric.unit, labels: pods, values: data }],
-        { x, y: 1.85, w: panelWidth - 0.2, h: key === "points" ? 2.9 : 4.3, barDir: "col",
+        { x, y: 1.85, w: panelWidth - 0.2, h: key === "points" || key === "efficiency" ? 2.9 : 4.3, barDir: "col",
           chartColors: [i === 0 ? "146C94" : "537548"], valAxisMinVal: 0, valAxisMaxVal: max,
           valAxisLabelFormatCode: key === "sayDo" ? "0%" : "0.##", catAxisLabelFontSize: 9,
-          showLegend: false, displayBlanksAs: "gap" });
-      if (key === "points") {
+          showLegend: false, displayBlanksAs: "gap", showValue: true, dataLabelPosition: "outEnd",
+          dataLabelFontSize: 9, dataLabelFormatCode: key === "sayDo" ? "0.#%" : "#,##0.##",
+          showCatAxisTitle: true, catAxisTitle: "Pod", catAxisTitleFontSize: 9,
+          showValAxisTitle: true, valAxisTitle: metric.unit, valAxisTitleFontSize: 9 });
+      if (key === "points" || key === "efficiency") {
         const height = Math.min(0.2, 1.68 / (pods.length + 1));
-        const rows = [["Pod", "Attributed SP", "People", "SP / person"], ...pods.map((pod) => {
+        const header = key === "points" ? ["Pod", "Avg SP", "Avg people", "SP / person"] : ["Pod", "Hours / SP"];
+        const rows = [header, ...pods.map((pod) => {
           const row = byPod.get(pod);
-          return [pod, row?.pointsTotal?.toFixed(1) ?? "N/A", String(row?.pointsContributorCount ?? "N/A"), row?.points?.toFixed(1) ?? "N/A"];
+          const fmt = (number: number | null | undefined) => number == null ? "N/A" : String(Number(number.toFixed(2)));
+          return key === "points" ? [pod, fmt(row?.pointsTotal), fmt(row?.pointsContributorCount), fmt(row?.points)]
+            : [pod, fmt(row?.hoursPerStoryPoint)];
         })];
         rows.forEach((row, r) => row.forEach((cell, c) => slide.addText(cell, {
-          x: x + c * (panelWidth - 0.2) / 4, y: 4.84 + r * height, w: (panelWidth - 0.2) / 4, h: height,
+          x: x + c * (panelWidth - 0.2) / header.length, y: 4.84 + r * height, w: (panelWidth - 0.2) / header.length, h: height,
           fontSize: 9, margin: 0, align: "center", fit: "shrink", bold: r === 0,
           color: r === 0 ? "FFFFFF" : "142F4C", fill: { color: r === 0 ? "185C85" : r % 2 ? "EFF5FA" : "FFFFFF" },
         })));
